@@ -8,15 +8,18 @@ from core.database import get_db
 from core.templates import templates
 from files.models import Part, PrintFile
 from jobs import service
-from jobs.models import Job
+from jobs.models import QUEUED, Job
 from jobs.schemas import JobCreate, JobRead, ReorderRequest
-from jobs.service import JobError
+from jobs.service import AmsMappingError, JobError
+from printers.manager import manager
 from printers.models import Printer
 
 router = APIRouter()
 
+_UNSET = object()
 
-def _enrich(db: Session, job: Job) -> JobRead:
+
+def _enrich(db: Session, job: Job, status=_UNSET) -> JobRead:
     out = JobRead.model_validate(job)
     printer = db.get(Printer, job.printer_id)
     pf = db.get(PrintFile, job.file_id)
@@ -25,6 +28,12 @@ def _enrich(db: Session, job: Job) -> JobRead:
     if job.part_id:
         part = db.get(Part, job.part_id)
         out.part_name = part.name if part else None
+    # Passive AMS preflight for queued AMS jobs. `status` may be supplied by the
+    # caller (cached per printer for list views); otherwise fetch on demand.
+    if job.status == QUEUED and job.use_ams:
+        if status is _UNSET:
+            status = manager.status(job.printer_id)
+        out.ams_missing = service.ams_preflight(pf, job.plate, status)
     return out
 
 
@@ -38,7 +47,15 @@ def jobs_page(request: Request):
 @router.get("/api/jobs", response_model=list[JobRead])
 def api_list(printer_id: int | None = None, status: str | None = None,
              db: Session = Depends(get_db)):
-    return [_enrich(db, j) for j in service.list_jobs(db, printer_id, status)]
+    jobs = service.list_jobs(db, printer_id, status)
+    status_cache: dict[int, object] = {}
+
+    def _status_for(pid: int):
+        if pid not in status_cache:
+            status_cache[pid] = manager.status(pid)
+        return status_cache[pid]
+
+    return [_enrich(db, j, _status_for(j.printer_id)) for j in jobs]
 
 
 @router.post("/api/jobs", response_model=JobRead, status_code=201)
@@ -58,22 +75,37 @@ def api_get(job_id: int, db: Session = Depends(get_db)):
     return _enrich(db, job)
 
 
+def _ams_conflict(exc: AmsMappingError) -> HTTPException:
+    # 409 with a structured detail so the UI can offer "Start anyway" (force).
+    return HTTPException(409, {
+        "message": str(exc),
+        "code": "ams_unmatched",
+        "missing": exc.missing,
+        "forceable": True,
+    })
+
+
 @router.post("/api/jobs/{job_id}/start", response_model=JobRead)
-def api_start(job_id: int, db: Session = Depends(get_db)):
+def api_start(job_id: int, force: bool = False, db: Session = Depends(get_db)):
     job = service.get(db, job_id)
     if not job:
         raise HTTPException(404, "Job not found")
     try:
-        job = service.start_job(db, job)
+        job = service.start_job(db, job, force=force)
+    except AmsMappingError as exc:
+        raise _ams_conflict(exc)
     except JobError as exc:
         raise HTTPException(409, str(exc))
     return _enrich(db, job)
 
 
 @router.post("/api/printers/{printer_id}/start-next", response_model=JobRead)
-def api_start_next(printer_id: int, db: Session = Depends(get_db)):
+def api_start_next(printer_id: int, force: bool = False,
+                   db: Session = Depends(get_db)):
     try:
-        job = service.start_next(db, printer_id)
+        job = service.start_next(db, printer_id, force=force)
+    except AmsMappingError as exc:
+        raise _ams_conflict(exc)
     except JobError as exc:
         raise HTTPException(409, str(exc))
     return _enrich(db, job)

@@ -10,6 +10,7 @@ import json
 import logging
 import time
 from datetime import datetime
+from typing import NamedTuple
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -30,12 +31,25 @@ from jobs.schemas import JobCreate
 from printers.ftp_client import upload as ftp_upload
 from printers.manager import manager
 from printers.models import Printer
+from printers.schemas import AMSTray
 
 logger = logging.getLogger(__name__)
 
 
 class JobError(Exception):
     """Raised for expected job-operation failures (mapped to HTTP 4xx/409)."""
+
+
+class AmsMappingError(JobError):
+    """Raised when plate filaments can't be matched to loaded AMS trays.
+
+    Recoverable: the caller may retry with force=True to start anyway using the
+    slicer's default slot order. `missing` lists the unmatched filament labels.
+    """
+
+    def __init__(self, message: str, missing: list[str]):
+        super().__init__(message)
+        self.missing = missing
 
 
 # --- queries ---
@@ -116,30 +130,155 @@ def delete_job(db: Session, job: Job) -> None:
 
 
 # --- start / cancel (explicit user commands) ---
-def _ams_mapping_for(pf: PrintFile, plate: int) -> list[int]:
-    """Build the ams_mapping array from the selected plate's filaments.
+def _plate_filaments(pf: PrintFile, plate: int) -> dict[int, dict]:
+    """Map tool index (sliced filament `id` - 1) -> filament info dict.
 
-    ams_mapping is indexed by the print's filament order; the value is the AMS
-    tray index. Bambu's sliced filament `id` is 1-based per tray, so tray = id-1.
-    Falls back to [0] when no filament info is available.
+    The gcode issues tool changes `T<id-1>`, so a filament's slot in the
+    ams_mapping array is `id-1`, NOT its position in the filament list. A plate
+    rarely uses every project filament, so the returned dict is sparse.
     """
     if not pf.plates_json:
-        return [0]
+        return {}
     plates = json.loads(pf.plates_json)
-    target = next((p for p in plates if p.get("index") == plate), plates[0] if plates else None)
+    target = next((p for p in plates if p.get("index") == plate),
+                  plates[0] if plates else None)
     if not target:
-        return [0]
-    filaments = target.get("filaments") or []
-    mapping = []
-    for f in filaments:
+        return {}
+    out: dict[int, dict] = {}
+    for f in target.get("filaments") or []:
         try:
-            mapping.append(max(0, int(f.get("fid")) - 1))
+            tool = int(f.get("fid")) - 1
         except (TypeError, ValueError):
-            mapping.append(len(mapping))
-    return mapping or [0]
+            continue
+        if tool >= 0:
+            out[tool] = f
+    return out
 
 
-def start_job(db: Session, job: Job) -> Job:
+def _norm_color(c: str | None) -> str | None:
+    """Normalize a hex color to 6-char RGB, dropping '#' and any alpha byte.
+    Slicer colors are '#RRGGBB'; AMS telemetry reports 'RRGGBBAA'."""
+    if not c:
+        return None
+    c = c.lstrip("#").upper()
+    return c[:6] if len(c) >= 6 else None
+
+
+def _norm_type(t: str | None) -> str | None:
+    return t.strip().upper() if t and t.strip() else None
+
+
+def _tray_score(fil: dict, tray: AMSTray) -> int:
+    """Score how well an AMS tray satisfies a plate filament.
+
+    Material type is a hard constraint (printing ASA gcode from a PLA tray
+    ruins the print), so a type mismatch is disqualifying. Among type-compatible
+    trays, a matching color wins. Returns -1 for "never use this tray".
+    """
+    if tray.empty or not tray.type:
+        return -1
+    ft, tt = _norm_type(fil.get("type")), _norm_type(tray.type)
+    if ft and tt and ft != tt:
+        return -1  # incompatible material
+    score = 0
+    if ft and tt and ft == tt:
+        score += 2
+    fc, tc = _norm_color(fil.get("color")), _norm_color(tray.color)
+    if fc and tc and fc == tc:
+        score += 1
+    return score
+
+
+def _global_tray(tray: AMSTray) -> int:
+    """ams_mapping tray value for multi-AMS setups: unit 0 -> 0-3, unit 1 -> 4-7."""
+    return tray.unit * 4 + tray.slot
+
+
+def _fil_label(fil: dict) -> str:
+    """Human label for a plate filament, e.g. 'ASA (#000000)'."""
+    t = (fil.get("type") or "filament").strip()
+    c = _norm_color(fil.get("color"))
+    return f"{t} (#{c})" if c else t
+
+
+class AmsResolution(NamedTuple):
+    mapping: list[int]
+    # Plate filaments (as info dicts) that could not be matched to a loaded
+    # tray and were given an identity fallback. Empty when AMS state is
+    # unavailable (nothing to match against) -- see _ams_mapping_for.
+    unmatched: list[dict]
+
+
+def _ams_mapping_for(pf: PrintFile, plate: int,
+                     trays: list[AMSTray] | None = None) -> AmsResolution:
+    """Resolve the ams_mapping array by matching plate filaments to loaded trays.
+
+    The array is indexed by tool index (`fid-1`); unused slots are padded with
+    -1. The value is the AMS tray to load for that filament, resolved by
+    matching filament type + color against the printer's live AMS state so the
+    mapping stays correct even when trays are reloaded in a different order.
+
+    When a filament has no compatible tray, that slot falls back to an identity
+    map (tray = tool index) -- the slicer's own assumption -- and the filament
+    is reported in `unmatched` so the caller can warn/block. Unmatched is only
+    populated when the AMS actually reports loaded trays; if no AMS state is
+    available there is nothing to match against, so we degrade silently to the
+    previous fixed mapping. Falls back to [0] when no filament info exists.
+    """
+    filaments = _plate_filaments(pf, plate)
+    if not filaments:
+        return AmsResolution([0], [])
+
+    trays = trays or []
+    have_ams = any(not t.empty and t.type for t in trays)
+    mapping = [-1] * (max(filaments) + 1)
+    unmatched: list[dict] = []
+    used: set[int] = set()
+    for tool in sorted(filaments):
+        fil = filaments[tool]
+        best: AMSTray | None = None
+        best_key: tuple | None = None
+        for tray in trays:
+            score = _tray_score(fil, tray)
+            if score < 0:
+                continue
+            gt = _global_tray(tray)
+            # Prefer: higher score, then an as-yet-unused tray, then lower index.
+            key = (score, 0 if gt in used else 1, -gt)
+            if best_key is None or key > best_key:
+                best, best_key = tray, key
+        if best is not None:
+            gt = _global_tray(best)
+            mapping[tool] = gt
+            used.add(gt)
+        else:
+            mapping[tool] = tool  # identity fallback
+            logger.warning(
+                "no compatible AMS tray for filament tool=%s type=%s color=%s; "
+                "falling back to tray %s", tool, fil.get("type"),
+                fil.get("color"), tool)
+            if have_ams:
+                unmatched.append(fil)
+    return AmsResolution(mapping, unmatched)
+
+
+def ams_preflight(pf: PrintFile | None, plate: int,
+                  status) -> list[str] | None:
+    """Filament labels a queued job needs but that aren't loaded in any tray.
+
+    Returns [] when everything matches, a list of labels when spools are
+    missing, or None when the check doesn't apply (no file, printer offline, or
+    no AMS state to match against). Drives the passive ⚠ badge on the queue and
+    uses the same matcher as start_job, so the badge and the start-time block
+    never disagree.
+    """
+    if pf is None or status is None or not status.online:
+        return None
+    res = _ams_mapping_for(pf, plate, status.ams)
+    return [_fil_label(f) for f in res.unmatched]
+
+
+def start_job(db: Session, job: Job, force: bool = False) -> Job:
     if job.status != QUEUED:
         raise JobError(f"Job is '{job.status}', not queued")
     if active_job_for_printer(db, job.printer_id):
@@ -151,15 +290,31 @@ def start_job(db: Session, job: Job) -> Job:
     if client is None or not client.connected:
         raise JobError("Printer is not connected")
 
-    # 0. Clear a lingering FAILED/error state so the printer will accept the job.
     status = manager.status(job.printer_id)
+
+    # 0. Resolve the AMS mapping and block (before any side effects) if a
+    #    filament isn't loaded in a tray -- unless the user forces it.
+    if job.use_ams:
+        trays = status.ams if status else None
+        resolution = _ams_mapping_for(pf, job.plate, trays)
+        if resolution.unmatched and not force:
+            missing = [_fil_label(f) for f in resolution.unmatched]
+            raise AmsMappingError(
+                "Not loaded in any AMS tray: " + ", ".join(missing)
+                + ". Load the filament (or matching material) and press Sync.",
+                missing)
+        ams_mapping = resolution.mapping
+    else:
+        ams_mapping = [255]
+
+    # 1. Clear a lingering FAILED/error state so the printer will accept the job.
     if status and (status.gcode_state or "").upper() == "FAILED":
         logger.info("job %s: printer in FAILED state, sending clean_print_error",
                     job.id)
         client.clean_print_error()
         time.sleep(2.0)
 
-    # 1. Transfer the file to the SD card (blocking).
+    # 2. Transfer the file to the SD card (blocking).
     job.status = STARTING
     db.commit()
     try:
@@ -170,8 +325,7 @@ def start_job(db: Session, job: Job) -> Job:
         db.commit()
         raise JobError(f"File transfer failed: {exc}")
 
-    # 2. Send the MQTT start command.
-    ams_mapping = _ams_mapping_for(pf, job.plate) if job.use_ams else [255]
+    # 3. Send the MQTT start command.
     logger.info("job %s: start_print file=%s plate=%s use_ams=%s ams_mapping=%s",
                 job.id, job.remote_name, job.plate, job.use_ams, ams_mapping)
     ok = client.start_print(
@@ -194,11 +348,11 @@ def start_job(db: Session, job: Job) -> Job:
     return job
 
 
-def start_next(db: Session, printer_id: int) -> Job:
+def start_next(db: Session, printer_id: int, force: bool = False) -> Job:
     queue = queue_for_printer(db, printer_id)
     if not queue:
         raise JobError("Queue is empty")
-    return start_job(db, queue[0])
+    return start_job(db, queue[0], force=force)
 
 
 def cancel_job(db: Session, job: Job) -> Job:

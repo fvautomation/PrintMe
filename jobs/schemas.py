@@ -34,6 +34,9 @@ class JobRead(BaseModel):
     printer_name: str | None = None
     file_name: str | None = None
     part_name: str | None = None
+    # Filaments this queued job needs that aren't loaded in any AMS tray.
+    # None = not checked (not queued, offline, or no AMS state); [] = all good.
+    ams_missing: list[str] | None = None
 
 
 class ReorderRequest(BaseModel):
