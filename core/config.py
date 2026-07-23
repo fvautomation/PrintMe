@@ -41,6 +41,17 @@ class Settings(BaseSettings):
     admin_username: str = "admin"
     admin_password: str = "changeme"
 
+    # --- Microsoft (Entra ID) OAuth login (#12) ---
+    # Disabled until an Azure app registration is created and these are filled
+    # in. `ms_tenant_id` may be a tenant GUID or 'common'/'organizations'.
+    ms_oauth_enabled: bool = False
+    ms_client_id: str = ""
+    ms_client_secret: str = ""
+    ms_tenant_id: str = "common"
+    # Absolute redirect/callback URL registered in Azure. If blank it's derived
+    # from the incoming request (fine behind a single, stable hostname).
+    ms_redirect_uri: str = ""
+
     # --- Storage ---
     storage_dir: Path = Path("./storage")
 

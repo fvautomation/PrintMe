@@ -4,7 +4,8 @@ Isolated + framework-agnostic so it can be unit-tested against captured payloads
 (important for H2D, where field coverage across libraries is thin)."""
 from __future__ import annotations
 
-from printers.schemas import AMSTray, PrinterStatus
+from printers.errors import format_print_error, parse_hms
+from printers.schemas import AMSTray, HMSError, PrinterStatus
 
 
 def _f(v):
@@ -37,6 +38,10 @@ def parse_status(printer_id: int, raw: dict, online: bool) -> PrinterStatus:
                     empty=not bool(ttype),
                 ))
 
+    hms = [HMSError(**a) for a in parse_hms(raw.get("hms"))]
+    print_error_text = format_print_error(
+        raw.get("print_error"), raw.get("mc_print_error_code"))
+
     return PrinterStatus(
         printer_id=printer_id,
         online=online,
@@ -53,6 +58,8 @@ def parse_status(printer_id: int, raw: dict, online: bool) -> PrinterStatus:
         total_layers=_i(raw.get("total_layer_num")),
         print_error=_i(raw.get("print_error")),
         error_code=raw.get("mc_print_error_code"),
+        print_error_text=print_error_text,
+        hms=hms,
         subtask_name=raw.get("subtask_name"),
         ams=trays,
     )

@@ -58,6 +58,7 @@
       <button class="del btn ghost sm" title="Remove">✕</button>
     </div>
     <div class="state-row"><span class="gstate badge"></span><span class="pip muted"></span></div>
+    <div class="alerts"></div>
     <div class="cam-wrap"><img class="cam" alt="" hidden><span class="cam-off muted">no camera</span></div>
     <div class="temps">
       <div><span class="muted">Nozzle</span><b class="noz"></b></div>
@@ -94,6 +95,15 @@
 .progress-wrap { display:flex; align-items:center; gap:8px; }
 .progress-bar { flex:1; height:8px; background:var(--panel-2); border-radius:999px; overflow:hidden; }
 .progress-bar i { display:block; height:100%; width:0; background:var(--accent); }
+.alerts { display:flex; flex-direction:column; gap:6px; }
+.alerts:empty { display:none; }
+.alert { display:flex; align-items:center; gap:8px; font-size:12px; padding:6px 10px; border-radius:8px;
+  background:rgba(239,68,68,.10); border:1px solid var(--danger); color:#fca5a5; }
+.alert.serious { background:rgba(234,179,8,.12); border-color:#eab308; color:#fde047; }
+.alert.common, .alert.info { background:rgba(59,130,246,.12); border-color:#3b82f6; color:#93c5fd; }
+.alert .sev { text-transform:uppercase; font-size:10px; font-weight:700; letter-spacing:.04em; }
+.alert .acode { font-family:ui-monospace,Menlo,Consolas,monospace; }
+.alert a { margin-left:auto; text-decoration:underline; opacity:.85; }
 .ams-row { display:flex; gap:6px; flex-wrap:wrap; }
 .tray { display:flex; align-items:center; gap:5px; font-size:11px; background:var(--panel-2); border:1px solid var(--border); border-radius:6px; padding:2px 6px; }
 .swatch { width:12px; height:12px; border-radius:3px; border:1px solid #0006; }
@@ -154,6 +164,26 @@ function renderCard(p) {
   el.querySelector('.progress-bar i').style.width = pct + '%';
   el.querySelector('.ptext').textContent =
     `${pct}% · L${s.layer_num ?? 0}/${s.total_layers ?? 0} · ${s.remaining_min ?? 0}m`;
+  // Active errors / HMS alerts (#14).
+  const alerts = el.querySelector('.alerts');
+  alerts.innerHTML = '';
+  if (s.online) {
+    if (s.print_error_text) {
+      const a = document.createElement('div');
+      a.className = 'alert';
+      a.innerHTML = `<span class="sev">error</span><span>Print fault</span>
+        <span class="acode">${s.print_error_text}</span>`;
+      alerts.appendChild(a);
+    }
+    (s.hms || []).forEach(h => {
+      const a = document.createElement('div');
+      a.className = 'alert ' + (h.severity || 'common');
+      a.innerHTML = `<span class="sev">${h.severity}</span>
+        <span class="acode">${h.code}</span>
+        <a href="${h.url}" target="_blank" rel="noopener">details ↗</a>`;
+      alerts.appendChild(a);
+    });
+  }
   const ams = el.querySelector('.ams-row');
   ams.innerHTML = '';
   (s.ams || []).forEach(tr => {

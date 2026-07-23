@@ -1,0 +1,195 @@
+{% extends "base.html" %}
+{% block title %}Requests — PrintMe{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Part &amp; queue requests</h1>
+  <button id="new-btn" class="btn">+ New request</button>
+</div>
+<p class="muted" id="intro"></p>
+
+<div class="tbl-wrap">
+<table class="tbl">
+  <thead><tr>
+    <th>When</th><th class="who-col">Requested by</th><th>What</th><th>Note</th>
+    <th>Status</th><th></th>
+  </tr></thead>
+  <tbody id="req-body"></tbody>
+</table>
+</div>
+
+<!-- New request -->
+<dialog id="new-dialog">
+  <form id="new-form">
+    <h2>Request a print</h2>
+    <label>Part<select name="part_id" id="sel-part"></select></label>
+    <label>Or describe it<input name="part_text" id="in-text" placeholder="e.g. left bracket, v2" maxlength="200"></label>
+    <label>How many<input name="quantity" id="in-qty" type="number" min="1" max="99" value="1"></label>
+    <label>Note (optional)<textarea name="note" id="in-note" rows="2" placeholder="Why / when you need it"></textarea></label>
+    <div class="dialog-actions">
+      <button type="button" id="new-cancel" class="btn ghost">Cancel</button>
+      <button class="btn">Submit request</button>
+    </div>
+    <div id="new-error" class="alert-error" style="display:none"></div>
+  </form>
+</dialog>
+
+<!-- Approve (staff) -->
+<dialog id="approve-dialog">
+  <form id="approve-form">
+    <h2>Approve &amp; queue</h2>
+    <div id="approve-what" class="muted"></div>
+    <label>File to print<select name="file_id" id="ap-file" required></select></label>
+    <div class="two">
+      <label>Queue on<select name="printer_id" id="ap-printer"></select></label>
+      <label>Copies<input name="copies" id="ap-copies" type="number" min="1" max="99" value="1"></label>
+    </div>
+    <label>Note to requester (optional)<input name="note" id="ap-note"></label>
+    <div class="dialog-actions">
+      <button type="button" id="approve-cancel" class="btn ghost">Cancel</button>
+      <button class="btn">Approve</button>
+    </div>
+    <div id="approve-error" class="alert-error" style="display:none"></div>
+  </form>
+</dialog>
+
+<style>
+.page-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.btn{background:var(--accent);color:#06240f;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
+.btn.ghost{background:var(--panel-2);color:var(--text);border:1px solid var(--border)}
+.btn.sm{padding:4px 9px;font-size:12px}.btn.danger{background:var(--danger);color:#fff}
+.tbl{width:100%;border-collapse:collapse;font-size:14px}
+.tbl th{text-align:left;color:var(--muted);font-size:12px;padding:8px;border-bottom:1px solid var(--border)}
+.tbl td{padding:8px;border-bottom:1px solid var(--border);vertical-align:top}
+.badge{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--border)}
+.badge.pending{background:rgba(234,179,8,.15);color:#fde047;border-color:#eab308}
+.badge.approved{background:rgba(34,197,94,.15);color:#86efac;border-color:var(--accent)}
+.badge.rejected{background:rgba(239,68,68,.12);color:#fca5a5;border-color:var(--danger)}
+.reqbtns{display:flex;gap:6px;justify-content:flex-end}
+.decision{color:var(--muted);font-size:12px;margin-top:3px}
+dialog{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:12px;padding:24px;width:400px;max-width:calc(100vw - 32px)}
+dialog::backdrop{background:#000a}
+dialog form{display:flex;flex-direction:column;gap:12px}
+dialog h2{margin:0}
+dialog label{display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--muted)}
+dialog .two{display:flex;gap:10px}dialog .two label{flex:1}
+select,input,textarea{background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:7px;font:inherit}
+.dialog-actions{display:flex;gap:8px;justify-content:flex-end}
+</style>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const ROLE = "{{ request.session.get('role','') }}";
+const STAFF = ROLE !== 'requester';
+let requests=[], parts=[], files=[], printers=[];
+const fmtDate=s=>s?new Date(s).toLocaleString():'—';
+
+document.getElementById('intro').textContent = STAFF
+  ? 'Review incoming requests and approve them into the queue, or reject with a note.'
+  : 'Submit a request for something you’d like printed. Staff will review and queue it.';
+document.querySelector('.who-col').style.display = STAFF ? '' : 'none';
+
+async function loadAll(){
+  const calls = [api('/api/requests'), api('/api/parts')];
+  if (STAFF) calls.push(api('/api/files'), api('/api/printers'));
+  const res = await Promise.all(calls);
+  requests = res[0]; parts = res[1];
+  if (STAFF) { files = res[2]; printers = res[3]; }
+  render();
+}
+
+function render(){
+  const body=document.getElementById('req-body'); body.innerHTML='';
+  if(!requests.length){ body.innerHTML=`<tr><td colspan="6" class="muted">No requests yet.</td></tr>`; return; }
+  for(const r of requests){
+    const tr=document.createElement('tr');
+    const who = STAFF ? `<td>${r.requester_name||'—'}</td>` : '';
+    tr.innerHTML=`<td>${fmtDate(r.created_at)}</td>${who}
+      <td>${r.label||''}</td>
+      <td>${r.note?`<span>${r.note}</span>`:'<span class="muted">—</span>'}
+        ${r.decision_note?`<div class="decision">→ ${r.decision_note}</div>`:''}</td>
+      <td><span class="badge ${r.status}">${r.status}</span></td>
+      <td><div class="reqbtns" data-id="${r.id}"></div></td>`;
+    body.appendChild(tr);
+    const btns=tr.querySelector('.reqbtns');
+    if(STAFF && r.status==='pending'){
+      const ap=document.createElement('button'); ap.className='btn sm'; ap.textContent='Approve';
+      ap.onclick=()=>openApprove(r);
+      const rj=document.createElement('button'); rj.className='btn sm ghost'; rj.textContent='Reject';
+      rj.onclick=()=>reject(r);
+      btns.append(ap,rj);
+    } else if(!STAFF && r.status==='pending'){
+      const w=document.createElement('button'); w.className='btn sm ghost'; w.textContent='Withdraw';
+      w.onclick=async()=>{ if(confirm('Withdraw this request?')){ await api(`/api/requests/${r.id}`,{method:'DELETE'}); loadAll(); } };
+      btns.append(w);
+    }
+  }
+}
+
+// New request
+const nd=document.getElementById('new-dialog');
+document.getElementById('new-btn').onclick=()=>{
+  document.getElementById('sel-part').innerHTML='<option value="">— pick a part —</option>'
+    +parts.map(p=>`<option value="${p.id}">${p.name}${p.number?' ('+p.number+')':''}</option>`).join('');
+  document.getElementById('in-text').value='';
+  document.getElementById('in-qty').value=1;
+  document.getElementById('in-note').value='';
+  document.getElementById('new-error').style.display='none';
+  nd.showModal();
+};
+document.getElementById('new-cancel').onclick=()=>nd.close();
+document.getElementById('new-form').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const pv=document.getElementById('sel-part').value;
+  const body={ part_id: pv?+pv:null,
+    part_text: document.getElementById('in-text').value.trim()||null,
+    quantity:+document.getElementById('in-qty').value,
+    note: document.getElementById('in-note').value.trim()||null };
+  const err=document.getElementById('new-error'); err.style.display='none';
+  try{ await api('/api/requests',{method:'POST',body:JSON.stringify(body)}); nd.close(); loadAll(); }
+  catch(ex){ err.textContent=ex.message; err.style.display='block'; }
+});
+
+// Approve (staff)
+const ad=document.getElementById('approve-dialog');
+let approveId=null;
+function openApprove(r){
+  approveId=r.id;
+  document.getElementById('approve-what').textContent=`Request: ${r.label}`;
+  const vf=files.filter(f=>f.verified);
+  // Prefer files linked to the requested part.
+  vf.sort((a,b)=> (b.part_id===r.part_id) - (a.part_id===r.part_id));
+  document.getElementById('ap-file').innerHTML=vf.map(f=>`<option value="${f.id}">${f.original_filename}</option>`).join('')
+    || '<option value="">No verified files — upload one first</option>';
+  document.getElementById('ap-printer').innerHTML='<option value="">— General queue —</option>'
+    +printers.map(p=>`<option value="${p.id}">${p.name}</option>`).join('');
+  document.getElementById('ap-copies').value=r.quantity||1;
+  document.getElementById('ap-note').value='';
+  document.getElementById('approve-error').style.display='none';
+  ad.showModal();
+}
+document.getElementById('approve-cancel').onclick=()=>ad.close();
+document.getElementById('approve-form').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const fv=document.getElementById('ap-file').value;
+  const pv=document.getElementById('ap-printer').value;
+  const body={ file_id:+fv, printer_id: pv?+pv:null,
+    copies:+document.getElementById('ap-copies').value,
+    note: document.getElementById('ap-note').value.trim()||null };
+  const err=document.getElementById('approve-error'); err.style.display='none';
+  if(!fv){ err.textContent='Pick a verified file to print.'; err.style.display='block'; return; }
+  try{ await api(`/api/requests/${approveId}/approve`,{method:'POST',body:JSON.stringify(body)}); ad.close(); loadAll(); }
+  catch(ex){ err.textContent=ex.message; err.style.display='block'; }
+});
+
+async function reject(r){
+  const note=prompt('Reason for rejecting (optional):','');
+  if(note===null) return;   // cancelled
+  try{ await api(`/api/requests/${r.id}/reject`,{method:'POST',body:JSON.stringify({note:note||null})}); loadAll(); }
+  catch(ex){ alert(ex.message); }
+}
+
+loadAll();
+setInterval(loadAll, 5000);
+</script>
+{% endblock %}

@@ -9,6 +9,10 @@
     <label>Username<input name="username" autocomplete="username" autofocus></label>
     <label>Password<input name="password" type="password" autocomplete="current-password"></label>
     <button type="submit">Sign in</button>
+    {% if ms_enabled %}
+    <div class="login-or"><span>or</span></div>
+    <a class="ms-btn" href="/login/microsoft">Sign in with Microsoft</a>
+    {% endif %}
   </form>
 </div>
 {% endblock %}

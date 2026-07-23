@@ -13,11 +13,14 @@
     <input type="checkbox" id="nav-toggle" class="nav-toggle" hidden>
     <label for="nav-toggle" class="nav-burger" aria-label="Toggle menu">☰</label>
     <div class="nav-links">
+      {% if request.session.get('role') != 'requester' %}
       <a href="/">Dashboard</a>
       <a href="/printers">Printers</a>
       <a href="/files">Files</a>
       <a href="/jobs">Jobs</a>
       <a href="/stats">Stats</a>
+      {% endif %}
+      <a href="/requests">Requests</a>
     </div>
     <div class="nav-user">
       <span>{{ request.session.get('username') }}</span>

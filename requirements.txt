@@ -12,6 +12,7 @@ python-dotenv
 
 # --- Auth / sessions ---
 itsdangerous              # signed session cookies (Starlette SessionMiddleware)
+authlib                   # OAuth (Microsoft/Entra ID login, #12)
 
 # --- Background / scheduling ---
 apscheduler

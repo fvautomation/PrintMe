@@ -6,6 +6,11 @@
   <button id="add-btn" class="btn">+ Add to queue</button>
 </div>
 
+<section id="backlog-section" style="display:none">
+  <h2 style="margin-top:6px">General queue <span class="muted" style="font-size:13px">— unassigned, pull onto a printer</span></h2>
+  <div id="backlog" class="pq"></div>
+</section>
+
 <div id="queues"></div>
 
 <h2 style="margin-top:28px">History</h2>
@@ -19,11 +24,12 @@
 <dialog id="add-dialog">
   <form id="add-form">
     <h2>Add to queue</h2>
-    <label>Printer<select name="printer_id" id="sel-printer" required></select></label>
+    <label>Queue on<select name="printer_id" id="sel-printer"></select></label>
     <label>File<select name="file_id" id="sel-file" required></select></label>
     <div class="two">
       <label>Plate<input name="plate" id="in-plate" type="number" min="1" value="1"></label>
-      <label>Quantity<input name="quantity" id="in-qty" type="number" min="1" value="1"></label>
+      <label>Qty / plate<input name="quantity" id="in-qty" type="number" min="1" value="1"></label>
+      <label>Copies<input name="copies" id="in-copies" type="number" min="1" max="99" value="1"></label>
     </div>
     <label class="chk"><input name="use_ams" id="in-ams" type="checkbox" checked> Use AMS</label>
     <div class="dialog-actions">
@@ -84,6 +90,7 @@ async function loadAll(){
 }
 
 function render(){
+  renderBacklog();
   // Queues per printer
   const wrap=document.getElementById('queues'); wrap.innerHTML='';
   if(!printers.length){wrap.innerHTML='<p class="muted">No printers yet. Add one on the Printers page.</p>';}
@@ -145,14 +152,41 @@ function render(){
   }
 }
 
-async function act(url,method){
-  try{ await api(url,{method}); }
+function renderBacklog(){
+  const section=document.getElementById('backlog-section');
+  const bk=document.getElementById('backlog');
+  const items=jobs.filter(j=>!j.printer_id && j.status==='queued')
+                  .sort((a,b)=>a.position-b.position);
+  if(!items.length){ section.style.display='none'; bk.innerHTML=''; return; }
+  section.style.display='';
+  bk.innerHTML='';
+  const opts=printers.map(p=>`<option value="${p.id}">${p.name}</option>`).join('');
+  items.forEach((j,i)=>{
+    const r=document.createElement('div'); r.className='qrow';
+    r.innerHTML=`<span class="idx">${i+1}</span>
+      <span class="lbl">${j.part_name?j.part_name+' — ':''}${j.file_name} <span class="muted">×${j.quantity}, plate ${j.plate}</span></span>
+      <select class="assign-sel" data-id="${j.id}" ${printers.length?'':'disabled'}>
+        <option value="">Assign to…</option>${opts}
+      </select>
+      <button class="btn sm ghost del" data-id="${j.id}">✕</button>`;
+    bk.appendChild(r);
+  });
+  bk.querySelectorAll('.assign-sel').forEach(s=>s.onchange=()=>{
+    if(!s.value)return;
+    act(`/api/jobs/${s.dataset.id}/assign`,'POST',{printer_id:+s.value});
+  });
+  bk.querySelectorAll('.del').forEach(b=>b.onclick=()=>act(`/api/jobs/${b.dataset.id}`,'DELETE'));
+}
+
+async function act(url,method,body){
+  const opts={method}; if(body!==undefined) opts.body=JSON.stringify(body);
+  try{ await api(url,opts); }
   catch(e){
     const d=e.detail;
     if(d && typeof d==='object' && d.code==='ams_unmatched'){
       if(confirm(d.message+'\n\nStart anyway using the sliced slot order?')){
         const sep=url.includes('?')?'&':'?';
-        try{ await api(url+sep+'force=true',{method}); }catch(e2){ alert(e2.message); }
+        try{ await api(url+sep+'force=true',{method,...(body!==undefined?{body:JSON.stringify(body)}:{})}); }catch(e2){ alert(e2.message); }
       }
     } else { alert(e.message); }
   }
@@ -169,7 +203,10 @@ async function move(pid,queue,id,dir){
 // Add dialog
 const dlg=document.getElementById('add-dialog');
 document.getElementById('add-btn').onclick=()=>{
-  document.getElementById('sel-printer').innerHTML=printers.map(p=>`<option value="${p.id}">${p.name}</option>`).join('');
+  document.getElementById('sel-printer').innerHTML=
+    '<option value="">— General queue —</option>'
+    +printers.map(p=>`<option value="${p.id}">${p.name}</option>`).join('');
+  document.getElementById('in-copies').value=1;
   const vf=files.filter(f=>f.verified);
   document.getElementById('sel-file').innerHTML=vf.map(f=>`<option value="${f.id}" data-plate="${f.selected_plate}" data-qty="${f.quantity_per_print}">${f.original_filename}</option>`).join('');
   syncFileDefaults(); dlg.showModal();
@@ -183,10 +220,12 @@ function syncFileDefaults(){
 }
 document.getElementById('add-form').addEventListener('submit',async e=>{
   e.preventDefault();
-  const body={printer_id:+document.getElementById('sel-printer').value,
+  const pv=document.getElementById('sel-printer').value;
+  const body={printer_id:pv?+pv:null,
     file_id:+document.getElementById('sel-file').value,
     plate:+document.getElementById('in-plate').value,
     quantity:+document.getElementById('in-qty').value,
+    copies:+document.getElementById('in-copies').value,
     use_ams:document.getElementById('in-ams').checked};
   const err=document.getElementById('add-error'); err.style.display='none';
   try{ await api('/api/jobs',{method:'POST',body:JSON.stringify(body)}); dlg.close(); loadAll(); }

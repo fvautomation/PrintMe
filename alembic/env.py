@@ -16,6 +16,7 @@ import auth.models  # noqa: F401,E402
 import printers.models  # noqa: F401,E402
 import files.models  # noqa: F401,E402
 import jobs.models  # noqa: F401,E402
+import queue_requests.models  # noqa: F401,E402
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.db_url)

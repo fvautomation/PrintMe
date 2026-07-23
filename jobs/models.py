@@ -32,8 +32,10 @@ class Job(Base):
     __tablename__ = "jobs"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    printer_id: Mapped[int] = mapped_column(
-        ForeignKey("printers.id", ondelete="CASCADE"), index=True
+    # NULL printer_id => job sits in the general backlog (unassigned) until it's
+    # assigned to a specific printer's queue (#13).
+    printer_id: Mapped[int | None] = mapped_column(
+        ForeignKey("printers.id", ondelete="CASCADE"), nullable=True, index=True
     )
     file_id: Mapped[int] = mapped_column(
         ForeignKey("print_files.id", ondelete="RESTRICT")

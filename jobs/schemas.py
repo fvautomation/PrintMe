@@ -6,17 +6,19 @@ from pydantic import BaseModel, ConfigDict
 
 
 class JobCreate(BaseModel):
-    printer_id: int
+    # None => queue into the general backlog (unassigned), see #13.
+    printer_id: int | None = None
     file_id: int
     plate: int | None = None          # defaults to the file's selected_plate
     quantity: int | None = None       # defaults to the file's quantity_per_print
     use_ams: bool = True
+    copies: int = 1                   # bulk add: queue N identical jobs (#16)
 
 
 class JobRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
-    printer_id: int
+    printer_id: int | None
     file_id: int
     part_id: int | None
     plate: int
@@ -42,3 +44,8 @@ class JobRead(BaseModel):
 class ReorderRequest(BaseModel):
     # Ordered list of job ids representing the new queue order for one printer.
     job_ids: list[int]
+
+
+class AssignRequest(BaseModel):
+    # Pull a backlog job into this printer's queue (#13).
+    printer_id: int

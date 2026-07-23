@@ -76,6 +76,12 @@ dialog { max-width: calc(100vw - 32px); }
   display: flex; flex-direction: column; gap: 14px;
 }
 .login-card h1 { color: var(--accent); text-align: center; margin: 0; }
+.login-or { display: flex; align-items: center; text-align: center; color: var(--muted); font-size: 12px; }
+.login-or::before, .login-or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.login-or span { padding: 0 10px; }
+.ms-btn { display: block; text-align: center; padding: 10px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font-weight: 600; }
+.ms-btn:hover { border-color: var(--accent); }
 .login-card label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
 .login-card input {
   padding: 10px; border-radius: 8px; border: 1px solid var(--border);

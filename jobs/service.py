@@ -75,6 +75,23 @@ def queue_for_printer(db: Session, printer_id: int) -> list[Job]:
     ))
 
 
+def backlog(db: Session) -> list[Job]:
+    """The general queue: queued jobs not yet assigned to a printer (#13)."""
+    return list(db.scalars(
+        select(Job).where(Job.printer_id.is_(None), Job.status == QUEUED)
+        .order_by(Job.position, Job.created_at)
+    ))
+
+
+def _next_position(db: Session, printer_id: int | None) -> int:
+    """Next queue position within a printer's queue, or within the backlog."""
+    where = (Job.printer_id.is_(None) if printer_id is None
+             else Job.printer_id == printer_id)
+    return (db.scalar(
+        select(func.max(Job.position)).where(where, Job.status == QUEUED)
+    ) or 0) + 1
+
+
 def active_job_for_printer(db: Session, printer_id: int) -> Job | None:
     return db.scalar(
         select(Job).where(Job.printer_id == printer_id,
@@ -83,34 +100,69 @@ def active_job_for_printer(db: Session, printer_id: int) -> Job | None:
 
 
 # --- create / queue management ---
-def create_job(db: Session, data: JobCreate) -> Job:
+def create_jobs(db: Session, data: JobCreate) -> list[Job]:
+    """Queue one or more identical jobs (#16 bulk `copies`).
+
+    `printer_id` may be None -> the job(s) land in the general backlog (#13).
+    Returns the created jobs in queue order.
+    """
     pf = db.get(PrintFile, data.file_id)
     if not pf:
         raise JobError("File not found")
     if not pf.verified:
         raise JobError("File failed verification; cannot queue")
-    if not db.get(Printer, data.printer_id):
+    if data.printer_id is not None and not db.get(Printer, data.printer_id):
         raise JobError("Printer not found")
 
-    next_pos = (db.scalar(
-        select(func.max(Job.position)).where(Job.printer_id == data.printer_id,
-                                              Job.status == QUEUED)
-    ) or 0) + 1
+    copies = data.copies if data.copies is not None else 1
+    if copies < 1 or copies > 99:
+        raise JobError("Copies must be between 1 and 99")
 
-    job = Job(
-        printer_id=data.printer_id,
-        file_id=pf.id,
-        part_id=pf.part_id,
-        plate=data.plate or pf.selected_plate,
-        quantity=data.quantity if data.quantity is not None else pf.quantity_per_print,
-        use_ams=data.use_ams,
-        remote_name=pf.original_filename,
-        status=QUEUED,
-        position=next_pos,
-    )
-    db.add(job)
+    pos = _next_position(db, data.printer_id)
+    jobs: list[Job] = []
+    for i in range(copies):
+        job = Job(
+            printer_id=data.printer_id,
+            file_id=pf.id,
+            part_id=pf.part_id,
+            plate=data.plate or pf.selected_plate,
+            quantity=(data.quantity if data.quantity is not None
+                      else pf.quantity_per_print),
+            use_ams=data.use_ams,
+            remote_name=pf.original_filename,
+            status=QUEUED,
+            position=pos + i,
+        )
+        db.add(job)
+        jobs.append(job)
+    db.commit()
+    for job in jobs:
+        db.refresh(job)
+    return jobs
+
+
+def create_job(db: Session, data: JobCreate) -> Job:
+    """Single-job convenience wrapper around create_jobs()."""
+    return create_jobs(db, data)[0]
+
+
+def assign_to_printer(db: Session, job: Job, printer_id: int) -> Job:
+    """Pull a backlog job into a specific printer's queue (#13).
+
+    Appends to the end of that printer's queue; use reorder() to reposition.
+    """
+    if job.status != QUEUED:
+        raise JobError(f"Job is '{job.status}', not queued")
+    if not db.get(Printer, printer_id):
+        raise JobError("Printer not found")
+    # Compute the target position BEFORE reassigning, so the job being moved
+    # isn't counted against the destination queue (matters under autoflush).
+    new_pos = _next_position(db, printer_id)
+    job.printer_id = printer_id
+    job.position = new_pos
     db.commit()
     db.refresh(job)
+    logger.info("job %s: assigned to printer %s", job.id, printer_id)
     return job
 
 
@@ -281,6 +333,8 @@ def ams_preflight(pf: PrintFile | None, plate: int,
 def start_job(db: Session, job: Job, force: bool = False) -> Job:
     if job.status != QUEUED:
         raise JobError(f"Job is '{job.status}', not queued")
+    if job.printer_id is None:
+        raise JobError("Job is in the general queue; assign it to a printer first")
     if active_job_for_printer(db, job.printer_id):
         raise JobError("Printer is busy with another job")
 

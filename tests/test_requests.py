@@ -1,0 +1,135 @@
+"""Part/queue request tests (#12): submit, approve->queue, reject, validation."""
+from __future__ import annotations
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from core.database import Base
+import auth.models          # noqa: F401
+import printers.models      # noqa: F401
+import files.models         # noqa: F401
+import jobs.models          # noqa: F401
+import queue_requests.models  # noqa: F401
+from auth import service as auth_service
+from auth.models import ADMIN, OPERATOR, REQUESTER
+from files.models import Part, PrintFile
+from jobs import service as jobs_service
+from queue_requests import service
+from queue_requests.models import APPROVED, PENDING, REJECTED
+from queue_requests.schemas import ApproveRequest, RequestCreate
+from queue_requests.service import RequestError
+
+
+@pytest.fixture
+def db():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, future=True)
+    with Session() as s:
+        yield s
+    Base.metadata.drop_all(engine)
+
+
+@pytest.fixture
+def part(db):
+    p = Part(name="Tray clip", number="TC-1")
+    db.add(p)
+    db.commit()
+    db.refresh(p)
+    return p
+
+
+@pytest.fixture
+def pf(db, part):
+    f = PrintFile(original_filename="clip.gcode.3mf", stored_name="u1",
+                  sha256="a" * 64, size_bytes=1, verified=True,
+                  part_id=part.id, selected_plate=1, quantity_per_print=1)
+    db.add(f)
+    db.commit()
+    db.refresh(f)
+    return f
+
+
+# --- roles ---
+def test_create_user_roles_and_is_staff(db):
+    admin = auth_service.create_user(db, "a", "pw", role=ADMIN)
+    op = auth_service.create_user(db, "o", "pw", role=OPERATOR)
+    req = auth_service.create_user(db, "r", "pw", role=REQUESTER)
+    assert admin.is_admin and admin.is_staff
+    assert op.is_staff and not op.is_admin
+    assert not req.is_staff
+
+
+def test_oauth_user_provisioned_as_requester(db):
+    u = auth_service.upsert_oauth_user(db, sub="abc", email="jo@x.com", name="Jo")
+    assert u.role == REQUESTER
+    assert u.password_hash == ""
+    # Second call with same sub links, doesn't duplicate.
+    again = auth_service.upsert_oauth_user(db, sub="abc", email="jo@x.com", name="Jo")
+    assert again.id == u.id
+    assert len(auth_service.list_users(db)) == 1
+
+
+# --- requests ---
+def test_submit_request_with_part(db, part):
+    r = service.create_request(db, requester_id=None,
+                               data=RequestCreate(part_id=part.id, quantity=3))
+    assert r.status == PENDING
+    assert r.quantity == 3
+
+
+def test_submit_requires_part_or_text(db):
+    with pytest.raises(RequestError):
+        service.create_request(db, None, RequestCreate())
+
+
+def test_submit_free_text_ok(db):
+    r = service.create_request(db, None, RequestCreate(part_text="a widget"))
+    assert r.part_text == "a widget"
+
+
+def test_approve_creates_backlog_jobs(db, part, pf):
+    r = service.create_request(db, None, RequestCreate(part_id=part.id, quantity=2))
+    service.approve(db, r, decider_id=1, data=ApproveRequest(file_id=pf.id))
+    assert r.status == APPROVED
+    backlog = jobs_service.backlog(db)
+    assert len(backlog) == 2                 # defaulted to the request quantity
+    assert all(j.printer_id is None for j in backlog)
+
+
+def test_approve_with_copies_override_and_printer(db, part, pf):
+    printer = printers.models.Printer(name="P1", ip_address="1.2.3.4",
+                                      access_code="x")
+    db.add(printer)
+    db.commit()
+    r = service.create_request(db, None, RequestCreate(part_id=part.id, quantity=5))
+    service.approve(db, r, 1, ApproveRequest(file_id=pf.id, printer_id=printer.id,
+                                             copies=1))
+    assert jobs_service.backlog(db) == []                       # went to a printer
+    assert len(jobs_service.queue_for_printer(db, printer.id)) == 1
+
+
+def test_cannot_approve_twice(db, part, pf):
+    r = service.create_request(db, None, RequestCreate(part_id=part.id))
+    service.approve(db, r, 1, ApproveRequest(file_id=pf.id))
+    with pytest.raises(RequestError):
+        service.approve(db, r, 1, ApproveRequest(file_id=pf.id))
+
+
+def test_approve_unverified_file_rejected(db, part):
+    bad = PrintFile(original_filename="bad.3mf", stored_name="u9",
+                    sha256="c" * 64, size_bytes=1, verified=False)
+    db.add(bad)
+    db.commit()
+    r = service.create_request(db, None, RequestCreate(part_id=part.id))
+    with pytest.raises(RequestError, match="verification"):
+        service.approve(db, r, 1, ApproveRequest(file_id=bad.id))
+
+
+def test_reject_sets_status_and_note(db, part):
+    r = service.create_request(db, None, RequestCreate(part_id=part.id))
+    service.reject(db, r, decider_id=1, note="not now")
+    assert r.status == REJECTED
+    assert r.decision_note == "not now"
+    assert jobs_service.backlog(db) == []

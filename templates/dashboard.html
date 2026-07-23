@@ -2,11 +2,16 @@
 {% block title %}Dashboard — PrintMe{% endblock %}
 {% block content %}
 <h1>Fleet dashboard</h1>
+<div id="alert-banner" class="alert-banner" hidden></div>
 <div id="tiles" class="tiles"></div>
 <h2 style="margin-top:24px">Printers</h2>
 <div id="grid" class="grid"></div>
 
 <style>
+.alert-banner{margin-top:14px;padding:10px 14px;border-radius:10px;background:rgba(239,68,68,.10);
+  border:1px solid var(--danger);color:#fca5a5;font-size:14px;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}
+.alert-banner b{color:#fecaca}
+.alert-banner .who{color:var(--text)}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-top:14px}
 .tile{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px}
 .tile .v{font-size:24px;font-weight:700}.tile .v.accent{color:var(--accent)}
@@ -38,6 +43,18 @@ async function load(){
     ['v',fmtG(sum.total_filament_g),'Filament'],
     ['v',sum.total_print_hours+' h','Print time'],
   ].map(([c,v,l])=>`<div class="tile"><div class="${c}">${v}</div><div class="l">${l}</div></div>`).join('');
+
+  // Fleet alert banner: any online printer with an active fault / HMS alert (#14).
+  const banner=document.getElementById('alert-banner');
+  const alerting=printers.filter(p=>p.status&&p.status.online&&
+    ((p.status.hms&&p.status.hms.length)||p.status.print_error_text));
+  if(alerting.length){
+    banner.hidden=false;
+    banner.innerHTML='<b>⚠ Attention</b>'+alerting.map(p=>{
+      const s=p.status, n=(s.hms?s.hms.length:0)+(s.print_error_text?1:0);
+      return `<span class="who">${p.name}: ${n} alert${n>1?'s':''}</span>`;
+    }).join('');
+  } else { banner.hidden=true; banner.innerHTML=''; }
 
   const grid=document.getElementById('grid');
   if(!printers.length){ grid.innerHTML='<p class="muted">No printers. Add one on the Printers page.</p>';

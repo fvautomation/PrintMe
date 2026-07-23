@@ -40,6 +40,15 @@ class AMSTray(BaseModel):
     empty: bool = True
 
 
+class HMSError(BaseModel):
+    """One decoded Health-Management-System alert (see printers/errors.py)."""
+    code: str                # canonical "HMS_0300_0100_0002_0007"
+    severity: str            # fatal | serious | common | info | unknown
+    attr: int
+    raw_code: int
+    url: str                 # Bambu wiki page for the exact wording
+
+
 class PrinterStatus(BaseModel):
     """Normalized live status derived from the raw MQTT report."""
     printer_id: int
@@ -57,8 +66,15 @@ class PrinterStatus(BaseModel):
     total_layers: int | None = None
     print_error: int | None = None
     error_code: str | int | None = None
+    # Decoded active print-fault code (hex string) and HMS alert list (#14).
+    print_error_text: str | None = None
+    hms: list[HMSError] = Field(default_factory=list)
     subtask_name: str | None = None
     ams: list[AMSTray] = Field(default_factory=list)
+
+    @property
+    def has_alerts(self) -> bool:
+        return bool(self.hms or self.print_error_text)
 
 
 class CommandRequest(BaseModel):

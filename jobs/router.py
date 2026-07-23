@@ -9,7 +9,7 @@ from core.templates import templates
 from files.models import Part, PrintFile
 from jobs import service
 from jobs.models import QUEUED, Job
-from jobs.schemas import JobCreate, JobRead, ReorderRequest
+from jobs.schemas import AssignRequest, JobCreate, JobRead, ReorderRequest
 from jobs.service import AmsMappingError, JobError
 from printers.manager import manager
 from printers.models import Printer
@@ -21,16 +21,16 @@ _UNSET = object()
 
 def _enrich(db: Session, job: Job, status=_UNSET) -> JobRead:
     out = JobRead.model_validate(job)
-    printer = db.get(Printer, job.printer_id)
+    printer = db.get(Printer, job.printer_id) if job.printer_id else None
     pf = db.get(PrintFile, job.file_id)
     out.printer_name = printer.name if printer else None
     out.file_name = pf.original_filename if pf else None
     if job.part_id:
         part = db.get(Part, job.part_id)
         out.part_name = part.name if part else None
-    # Passive AMS preflight for queued AMS jobs. `status` may be supplied by the
-    # caller (cached per printer for list views); otherwise fetch on demand.
-    if job.status == QUEUED and job.use_ams:
+    # Passive AMS preflight for queued AMS jobs assigned to a printer. `status`
+    # may be supplied by the caller (cached per printer for list views).
+    if job.status == QUEUED and job.use_ams and job.printer_id is not None:
         if status is _UNSET:
             status = manager.status(job.printer_id)
         out.ams_missing = service.ams_preflight(pf, job.plate, status)
@@ -58,12 +58,31 @@ def api_list(printer_id: int | None = None, status: str | None = None,
     return [_enrich(db, j, _status_for(j.printer_id)) for j in jobs]
 
 
-@router.post("/api/jobs", response_model=JobRead, status_code=201)
+@router.get("/api/jobs/backlog", response_model=list[JobRead])
+def api_backlog(db: Session = Depends(get_db)):
+    """The general queue — jobs not yet assigned to a printer (#13)."""
+    return [_enrich(db, j) for j in service.backlog(db)]
+
+
+@router.post("/api/jobs", response_model=list[JobRead], status_code=201)
 def api_create(data: JobCreate, db: Session = Depends(get_db)):
+    """Queue 1+ jobs. printer_id omitted => general backlog; copies => bulk (#16)."""
     try:
-        job = service.create_job(db, data)
+        jobs = service.create_jobs(db, data)
     except JobError as exc:
         raise HTTPException(400, str(exc))
+    return [_enrich(db, j) for j in jobs]
+
+
+@router.post("/api/jobs/{job_id}/assign", response_model=JobRead)
+def api_assign(job_id: int, req: AssignRequest, db: Session = Depends(get_db)):
+    job = service.get(db, job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    try:
+        job = service.assign_to_printer(db, job, req.printer_id)
+    except JobError as exc:
+        raise HTTPException(409, str(exc))
     return _enrich(db, job)
 
 

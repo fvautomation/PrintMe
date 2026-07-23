@@ -28,6 +28,7 @@ from jobs.monitor import monitor as job_monitor
 from jobs.router import router as jobs_router
 from printers.manager import manager as printer_manager
 from printers.router import router as printers_router
+from queue_requests.router import router as requests_router
 from stats.router import router as stats_router
 
 logger = logging.getLogger(__name__)
@@ -95,6 +96,7 @@ app.include_router(files_router)
 app.include_router(jobs_router)
 app.include_router(camera_router)
 app.include_router(stats_router)
+app.include_router(requests_router)
 
 
 @app.get("/health")
