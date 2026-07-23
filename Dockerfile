@@ -45,7 +45,8 @@ ENV STORAGE_DIR=/data/storage \
     FFMPEG_BIN=/usr/bin/ffmpeg \
     GO2RTC_CONFIG=/data/go2rtc.yaml \
     APP_HOST=0.0.0.0 \
-    APP_PORT=8887
+    APP_PORT=8887 \
+    GO2RTC_API=0.0.0.0:1984
 RUN mkdir -p /data/storage
 
 # app (8887), go2rtc player/API (1984), go2rtc WebRTC media (8555 tcp+udp).

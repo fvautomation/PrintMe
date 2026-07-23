@@ -20,10 +20,10 @@ services:
       SESSION_MAX_AGE: ${SESSION_MAX_AGE:-1209600}
       SESSION_HTTPS_ONLY: ${SESSION_HTTPS_ONLY:-false}
       DEBUG: ${DEBUG:-false}
-      # STORAGE_DIR, GO2RTC_BIN/CONFIG, FFMPEG_BIN, APP_HOST/PORT are set in the image.
+      # STORAGE_DIR, GO2RTC_BIN/CONFIG/API, FFMPEG_BIN, APP_HOST/PORT are set in the image.
 
     ports:
-      - "8887:8887"        # app UI/API
+      - "8888:8887"        # app UI/API (host 8888 -> container 8887; host 8887 is used by another app)
       - "1984:1984"        # go2rtc player/API — browser connects here DIRECTLY
       - "8555:8555"        # go2rtc WebRTC media (TCP)
       - "8555:8555/udp"    # go2rtc WebRTC media (UDP) — needed for low-latency live view
