@@ -22,6 +22,7 @@ from core.config import settings
 from core.database import SessionLocal, run_migrations
 from core.logging_config import configure_logging
 from core.templates import templates
+from core.version import version_info
 from files.router import router as files_router
 from jobs.monitor import monitor as job_monitor
 from jobs.router import router as jobs_router
@@ -36,7 +37,9 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     # 1. Logging
     configure_logging()
-    logger.info("Starting PrintMe...")
+    _v = version_info()
+    logger.info("Starting PrintMe v%s (commit %s, built %s)...",
+                _v["version"], _v["git_sha"], _v["build_time"])
 
     # 2. Storage directories
     settings.storage_dir.mkdir(parents=True, exist_ok=True)
@@ -96,7 +99,7 @@ app.include_router(stats_router)
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", **version_info()}
 
 
 @app.get("/", response_class=HTMLResponse)

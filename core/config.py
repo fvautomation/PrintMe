@@ -26,6 +26,12 @@ class Settings(BaseSettings):
     app_port: int = 8887
     debug: bool = False
 
+    # --- Build provenance (baked into the image at build time; see Dockerfile).
+    # In a bare dev checkout these stay "unknown" and core.version falls back to
+    # reading the git worktree directly.
+    git_sha: str = "unknown"
+    build_time: str = "unknown"
+
     # --- Sessions / auth ---
     secret_key: str = "change-me"
     session_max_age: int = 60 * 60 * 24 * 14  # 14 days

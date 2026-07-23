@@ -7,7 +7,13 @@
 
 services:
   printme:
-    build: .
+    build:
+      context: .
+      # Provenance stamped into the image. scripts/deploy.ps1 exports these from
+      # git before calling compose; default to "unknown" for a plain build.
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
+        BUILD_TIME: ${BUILD_TIME:-unknown}
     image: printme:latest
     container_name: printme
     restart: unless-stopped

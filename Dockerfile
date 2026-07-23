@@ -11,6 +11,11 @@ FROM python:3.14-slim
 ARG GO2RTC_VERSION=v1.9.9
 ARG TARGETARCH=amd64
 
+# --- Build provenance: passed in by scripts/deploy.ps1 (or docker build --build-arg)
+# so the running app can report exactly which commit it was built from. ---
+ARG GIT_SHA=unknown
+ARG BUILD_TIME=unknown
+
 # ffmpeg = go2rtc's transcoder for the camera restream; ca-certificates for the
 # TLS handshakes to printers (MQTT/FTPS) and outbound httpx. curl only to fetch
 # go2rtc, then removed to keep the layer lean.
@@ -46,7 +51,9 @@ ENV STORAGE_DIR=/data/storage \
     GO2RTC_CONFIG=/data/go2rtc.yaml \
     APP_HOST=0.0.0.0 \
     APP_PORT=8887 \
-    GO2RTC_API=0.0.0.0:1984
+    GO2RTC_API=0.0.0.0:1984 \
+    GIT_SHA=${GIT_SHA} \
+    BUILD_TIME=${BUILD_TIME}
 RUN mkdir -p /data/storage
 
 # app (8887), go2rtc player/API (1984), go2rtc WebRTC media (8555 tcp+udp).

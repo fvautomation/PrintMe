@@ -28,6 +28,11 @@
   <main class="content">
     {% block content %}{% endblock %}
   </main>
+  <footer class="app-footer" title="Built {{ app_version.build_time }}">
+    PrintMe v{{ app_version.version }}
+    <span class="sep">·</span>
+    <span class="sha">{{ app_version.git_sha }}</span>
+  </footer>
   <script src="/static/js/app.js"></script>
   {% block scripts %}{% endblock %}
 </body>
