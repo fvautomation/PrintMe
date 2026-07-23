@@ -1,0 +1,41 @@
+from __future__ import annotations
+
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict
+
+
+class JobCreate(BaseModel):
+    printer_id: int
+    file_id: int
+    plate: int | None = None          # defaults to the file's selected_plate
+    quantity: int | None = None       # defaults to the file's quantity_per_print
+    use_ams: bool = True
+
+
+class JobRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    printer_id: int
+    file_id: int
+    part_id: int | None
+    plate: int
+    quantity: int
+    use_ams: bool
+    remote_name: str
+    status: str
+    position: int
+    error_code: str | None
+    note: str | None
+    created_at: datetime
+    started_at: datetime | None
+    ended_at: datetime | None
+    # Enriched labels for the UI (filled by the router).
+    printer_name: str | None = None
+    file_name: str | None = None
+    part_name: str | None = None
+
+
+class ReorderRequest(BaseModel):
+    # Ordered list of job ids representing the new queue order for one printer.
+    job_ids: list[int]

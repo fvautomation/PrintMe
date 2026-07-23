@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — PrintMe{% endblock %}
+{% block content %}
+<h1>Fleet dashboard</h1>
+<div id="tiles" class="tiles"></div>
+<h2 style="margin-top:24px">Printers</h2>
+<div id="grid" class="grid"></div>
+
+<style>
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-top:14px}
+.tile{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px}
+.tile .v{font-size:24px;font-weight:700}.tile .v.accent{color:var(--accent)}
+.tile .l{color:var(--muted);font-size:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;margin-top:12px}
+.pcard{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:8px}
+.pcard .h{display:flex;align-items:center;gap:8px}
+.dot{width:10px;height:10px;border-radius:50%;background:#555}.dot.online{background:var(--accent);box-shadow:0 0 8px var(--accent)}
+.pcard .st{font-size:12px;color:var(--muted)}
+.bar{height:6px;background:var(--panel-2);border-radius:999px;overflow:hidden}.bar i{display:block;height:100%;background:var(--accent)}
+.thumb{width:100%;aspect-ratio:16/9;object-fit:cover;background:#000;border-radius:8px}
+</style>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const fmtG=g=>g>=1000?(g/1000).toFixed(2)+' kg':(g||0).toFixed(0)+' g';
+const t=v=>(v==null)?'—':v.toFixed(0)+'°';
+const SNAPSHOT_MS=30000;          // camera image refresh cadence
+const cards={};                   // printer id -> card element (built once, updated in place)
+
+async function load(){
+  const [sum,printers]=await Promise.all([api('/api/stats/summary'),api('/api/printers')]);
+  document.getElementById('tiles').innerHTML=[
+    ['v accent',sum.total_parts_produced,'Parts produced'],
+    ['v',`${sum.printers_online}/${sum.printers}`,'Online'],
+    ['v',sum.total_success,'Prints OK'],
+    ['v',sum.total_failed,'Failed'],
+    ['v',fmtG(sum.total_filament_g),'Filament'],
+    ['v',sum.total_print_hours+' h','Print time'],
+  ].map(([c,v,l])=>`<div class="tile"><div class="${c}">${v}</div><div class="l">${l}</div></div>`).join('');
+
+  const grid=document.getElementById('grid');
+  if(!printers.length){ grid.innerHTML='<p class="muted">No printers. Add one on the Printers page.</p>';
+    Object.keys(cards).forEach(id=>delete cards[id]); return; }
+  const seen=new Set();
+  printers.forEach(p=>{
+    seen.add(p.id);
+    const s=p.status||{}, pct=s.progress_pct??0;
+    let el=cards[p.id];
+    if(!el){
+      el=document.createElement('div'); el.className='pcard';
+      el.innerHTML=`<div class="h"><span class="dot"></span><b>${p.name}</b>
+          <span class="st stt" style="margin-left:auto"></span></div>
+        <img class="thumb" hidden onerror="this.style.display='none'">
+        <div class="st temps"></div>
+        <div class="bar"><i></i></div>
+        <div class="st prog"></div>`;
+      el.style.cursor='pointer';
+      el.onclick=()=>location.href='/printers';
+      cards[p.id]=el; grid.appendChild(el);
+    }
+    // Update dynamic fields in place — never rebuild, so the <img> is left untouched.
+    el.querySelector('.dot').className='dot'+(s.online?' online':'');
+    el.querySelector('.stt').textContent=s.online?(s.gcode_state||''):'offline';
+    el.querySelector('.temps').textContent=`Nozzle ${t(s.nozzle_temp)} · Bed ${t(s.bed_temp)}`;
+    el.querySelector('.bar i').style.width=pct+'%';
+    el.querySelector('.prog').textContent=`${pct}% · ${s.remaining_min??0}m left`;
+    const img=el.querySelector('img.thumb');
+    if(s.online){
+      if(img.hidden){ img.hidden=false; img.style.display=''; refreshImage(p.id,img); }
+    }else if(!img.hidden){ img.hidden=true; img.removeAttribute('src'); }
+  });
+  // Drop cards for printers that no longer exist.
+  Object.keys(cards).forEach(id=>{ if(!seen.has(+id)){ cards[id].remove(); delete cards[id]; } });
+}
+
+// Graceful swap: load the new snapshot off-screen and only swap src once it's decoded,
+// so the visible image never blanks (no flash).
+function refreshImage(pid,img){
+  const next=new Image();
+  next.onload=()=>{ img.src=next.src; };
+  next.src=`/api/printers/${pid}/camera/snapshot?t=${Date.now()}`;
+}
+function refreshSnapshots(){
+  Object.entries(cards).forEach(([id,el])=>{
+    const img=el.querySelector('img.thumb');
+    if(!img.hidden) refreshImage(+id,img);
+  });
+}
+
+load();
+setInterval(load,3000);              // status/temps/progress stay live, updated in place
+setInterval(refreshSnapshots,SNAPSHOT_MS);   // camera image only every 30s, graceful
+</script>
+{% endblock %}

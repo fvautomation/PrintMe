@@ -1,0 +1,108 @@
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse
+from sqlalchemy.orm import Session
+
+from core.database import get_db
+from core.templates import templates
+from files.models import Part, PrintFile
+from jobs import service
+from jobs.models import Job
+from jobs.schemas import JobCreate, JobRead, ReorderRequest
+from jobs.service import JobError
+from printers.models import Printer
+
+router = APIRouter()
+
+
+def _enrich(db: Session, job: Job) -> JobRead:
+    out = JobRead.model_validate(job)
+    printer = db.get(Printer, job.printer_id)
+    pf = db.get(PrintFile, job.file_id)
+    out.printer_name = printer.name if printer else None
+    out.file_name = pf.original_filename if pf else None
+    if job.part_id:
+        part = db.get(Part, job.part_id)
+        out.part_name = part.name if part else None
+    return out
+
+
+# --- HTML page ---
+@router.get("/jobs", response_class=HTMLResponse, include_in_schema=False)
+def jobs_page(request: Request):
+    return templates.TemplateResponse(request, "jobs.html", {})
+
+
+# --- API ---
+@router.get("/api/jobs", response_model=list[JobRead])
+def api_list(printer_id: int | None = None, status: str | None = None,
+             db: Session = Depends(get_db)):
+    return [_enrich(db, j) for j in service.list_jobs(db, printer_id, status)]
+
+
+@router.post("/api/jobs", response_model=JobRead, status_code=201)
+def api_create(data: JobCreate, db: Session = Depends(get_db)):
+    try:
+        job = service.create_job(db, data)
+    except JobError as exc:
+        raise HTTPException(400, str(exc))
+    return _enrich(db, job)
+
+
+@router.get("/api/jobs/{job_id}", response_model=JobRead)
+def api_get(job_id: int, db: Session = Depends(get_db)):
+    job = service.get(db, job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    return _enrich(db, job)
+
+
+@router.post("/api/jobs/{job_id}/start", response_model=JobRead)
+def api_start(job_id: int, db: Session = Depends(get_db)):
+    job = service.get(db, job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    try:
+        job = service.start_job(db, job)
+    except JobError as exc:
+        raise HTTPException(409, str(exc))
+    return _enrich(db, job)
+
+
+@router.post("/api/printers/{printer_id}/start-next", response_model=JobRead)
+def api_start_next(printer_id: int, db: Session = Depends(get_db)):
+    try:
+        job = service.start_next(db, printer_id)
+    except JobError as exc:
+        raise HTTPException(409, str(exc))
+    return _enrich(db, job)
+
+
+@router.post("/api/jobs/{job_id}/cancel", response_model=JobRead)
+def api_cancel(job_id: int, db: Session = Depends(get_db)):
+    job = service.get(db, job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    try:
+        job = service.cancel_job(db, job)
+    except JobError as exc:
+        raise HTTPException(409, str(exc))
+    return _enrich(db, job)
+
+
+@router.delete("/api/jobs/{job_id}", status_code=204)
+def api_delete(job_id: int, db: Session = Depends(get_db)):
+    job = service.get(db, job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    try:
+        service.delete_job(db, job)
+    except JobError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@router.post("/api/printers/{printer_id}/queue/reorder")
+def api_reorder(printer_id: int, req: ReorderRequest, db: Session = Depends(get_db)):
+    service.reorder(db, printer_id, req.job_ids)
+    return {"ok": True}

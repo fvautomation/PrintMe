@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Stats — PrintMe{% endblock %}
+{% block content %}
+<h1>Statistics</h1>
+
+<div id="tiles" class="tiles"></div>
+
+<h2 style="margin-top:26px">Parts produced</h2>
+<p class="muted">Total units printed per unique part (each successful print credits the plate's object count).</p>
+<div class="tbl-wrap">
+<table class="tbl">
+  <thead><tr><th>Part</th><th>#</th><th>Produced</th><th>Successful prints</th><th>Failed</th><th>Last printed</th></tr></thead>
+  <tbody id="parts-body"></tbody>
+</table>
+</div>
+
+<h2 style="margin-top:26px">Per-printer</h2>
+<div class="tbl-wrap">
+<table class="tbl">
+  <thead><tr><th>Printer</th><th>Jobs</th><th>Success</th><th>Failed</th><th>Cancelled</th><th>Success rate</th><th>Parts</th><th>Filament</th><th>Print time</th></tr></thead>
+  <tbody id="printers-body"></tbody>
+</table>
+</div>
+
+<style>
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px;margin-top:16px}
+.tile{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:16px}
+.tile .v{font-size:26px;font-weight:700}
+.tile .l{color:var(--muted);font-size:12px;margin-top:2px}
+.tile .v.accent{color:var(--accent)}
+.tbl{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px}
+.tbl th{text-align:left;color:var(--muted);font-size:12px;padding:8px;border-bottom:1px solid var(--border)}
+.tbl td{padding:8px;border-bottom:1px solid var(--border)}
+.tbl tbody tr:first-child td{font-weight:600}
+</style>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const fmtDate=s=>s?new Date(s).toLocaleDateString():'—';
+const fmtG=g=>g>=1000?(g/1000).toFixed(2)+' kg':(g||0).toFixed(0)+' g';
+
+async function load(){
+  const [sum,parts,printers]=await Promise.all([
+    api('/api/stats/summary'),api('/api/stats/parts'),api('/api/stats/printers')]);
+  document.getElementById('tiles').innerHTML=[
+    ['v accent',sum.total_parts_produced,'Parts produced'],
+    ['v',sum.unique_parts,'Unique parts'],
+    ['v',`${sum.printers_online}/${sum.printers}`,'Printers online'],
+    ['v',sum.total_success,'Successful prints'],
+    ['v',sum.total_failed,'Failed prints'],
+    ['v',fmtG(sum.total_filament_g),'Filament used'],
+    ['v',sum.total_print_hours+' h','Print time'],
+  ].map(([c,v,l])=>`<div class="tile"><div class="${c}">${v}</div><div class="l">${l}</div></div>`).join('');
+
+  const pb=document.getElementById('parts-body');
+  pb.innerHTML=parts.length?'':'<tr><td colspan="6" class="muted">No parts yet.</td></tr>';
+  parts.forEach(p=>pb.insertAdjacentHTML('beforeend',
+    `<tr><td>${p.name}</td><td class="muted">${p.number||''}</td><td>${p.produced}</td>
+     <td>${p.successful_prints}</td><td>${p.failed_prints}</td><td class="muted">${fmtDate(p.last_printed)}</td></tr>`));
+
+  const rb=document.getElementById('printers-body');
+  rb.innerHTML=printers.length?'':'<tr><td colspan="9" class="muted">No printers yet.</td></tr>';
+  printers.forEach(p=>rb.insertAdjacentHTML('beforeend',
+    `<tr><td>${p.name} <span class="muted">${p.model}</span></td><td>${p.total_jobs}</td>
+     <td>${p.success}</td><td>${p.failed}</td><td>${p.cancelled}</td>
+     <td>${p.success_rate==null?'—':p.success_rate+'%'}</td><td>${p.parts_produced}</td>
+     <td>${fmtG(p.filament_g)}</td><td>${p.print_hours} h</td></tr>`));
+}
+load();
+setInterval(load,10000);
+</script>
+{% endblock %}

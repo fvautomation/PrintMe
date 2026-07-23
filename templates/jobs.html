@@ -1,0 +1,187 @@
+{% extends "base.html" %}
+{% block title %}Jobs — PrintMe{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Print queues &amp; jobs</h1>
+  <button id="add-btn" class="btn">+ Add to queue</button>
+</div>
+
+<div id="queues"></div>
+
+<h2 style="margin-top:28px">History</h2>
+<div class="tbl-wrap">
+<table class="tbl">
+  <thead><tr><th>When</th><th>Printer</th><th>Part / File</th><th>Qty</th><th>Status</th><th>Detail</th></tr></thead>
+  <tbody id="history-body"></tbody>
+</table>
+</div>
+
+<dialog id="add-dialog">
+  <form id="add-form">
+    <h2>Add to queue</h2>
+    <label>Printer<select name="printer_id" id="sel-printer" required></select></label>
+    <label>File<select name="file_id" id="sel-file" required></select></label>
+    <div class="two">
+      <label>Plate<input name="plate" id="in-plate" type="number" min="1" value="1"></label>
+      <label>Quantity<input name="quantity" id="in-qty" type="number" min="1" value="1"></label>
+    </div>
+    <label class="chk"><input name="use_ams" id="in-ams" type="checkbox" checked> Use AMS</label>
+    <div class="dialog-actions">
+      <button type="button" id="add-cancel" class="btn ghost">Cancel</button>
+      <button class="btn">Queue it</button>
+    </div>
+    <div id="add-error" class="alert-error" style="display:none"></div>
+  </form>
+</dialog>
+
+<style>
+.page-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}
+#queues{margin-top:18px}
+.btn{background:var(--accent);color:#06240f;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
+.btn.ghost{background:var(--panel-2);color:var(--text);border:1px solid var(--border)}
+.btn.sm{padding:4px 9px;font-size:12px}.btn.danger{background:var(--danger);color:#fff}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.pq{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:16px;margin-bottom:14px}
+.pq-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.pq-head .dot{width:10px;height:10px;border-radius:50%;background:#555}
+.pq-head .dot.online{background:var(--accent);box-shadow:0 0 8px var(--accent)}
+.pq-head h3{margin:0}
+.pq-head .spacer{margin-left:auto}
+.active{background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:10px;display:flex;align-items:center;gap:12px}
+.progress-bar{flex:1;height:8px;background:#0006;border-radius:999px;overflow:hidden}.progress-bar i{display:block;height:100%;background:var(--accent)}
+.qrow{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border)}
+.qrow .idx{color:var(--muted);width:22px}
+.qrow .lbl{flex:1}
+.tbl{width:100%;border-collapse:collapse;font-size:14px}
+.tbl th{text-align:left;color:var(--muted);font-size:12px;padding:8px;border-bottom:1px solid var(--border)}
+.tbl td{padding:8px;border-bottom:1px solid var(--border)}
+.badge{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--border)}
+.badge.success{background:rgba(34,197,94,.15);color:#86efac;border-color:var(--accent)}
+.badge.failed{background:rgba(239,68,68,.12);color:#fca5a5;border-color:var(--danger)}
+.badge.cancelled{background:var(--panel-2);color:var(--muted)}
+.badge.printing,.badge.starting{background:rgba(59,130,246,.15);color:#93c5fd;border-color:#3b82f6}
+dialog{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:12px;padding:24px;width:380px}
+dialog::backdrop{background:#000a}
+dialog form{display:flex;flex-direction:column;gap:12px}
+dialog label{display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--muted)}
+dialog .two{display:flex;gap:10px}dialog .two label{flex:1}
+dialog .chk{flex-direction:row;align-items:center;gap:6px}
+select,input{background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:7px}
+.dialog-actions{display:flex;gap:8px;justify-content:flex-end}
+</style>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let printers=[], files=[], jobs=[];
+const ACTIVE=['starting','printing'];
+const fmtDate=s=>s?new Date(s).toLocaleString():'—';
+
+async function loadAll(){
+  [printers,files,jobs]=await Promise.all([api('/api/printers'),api('/api/files'),api('/api/jobs')]);
+  render();
+}
+
+function render(){
+  // Queues per printer
+  const wrap=document.getElementById('queues'); wrap.innerHTML='';
+  if(!printers.length){wrap.innerHTML='<p class="muted">No printers yet. Add one on the Printers page.</p>';}
+  for(const p of printers){
+    const pj=jobs.filter(j=>j.printer_id===p.id);
+    const active=pj.find(j=>ACTIVE.includes(j.status));
+    const queue=pj.filter(j=>j.status==='queued').sort((a,b)=>a.position-b.position);
+    const s=p.status||{};
+    const el=document.createElement('div'); el.className='pq';
+    el.innerHTML=`<div class="pq-head">
+        <span class="dot ${s.online?'online':''}"></span>
+        <h3>${p.name}</h3><span class="muted">${s.online?(s.gcode_state||''):'offline'}</span>
+        <span class="spacer"></span>
+        <button class="btn sm start-next" ${(queue.length&&!active&&s.online)?'':'disabled'}>▶ Start next</button>
+      </div>`;
+    if(active){
+      const pct=s.progress_pct??0;
+      const ad=document.createElement('div'); ad.className='active';
+      ad.innerHTML=`<span class="badge ${active.status}">${active.status}</span>
+        <span>${active.part_name||active.file_name}</span>
+        <div class="progress-bar"><i style="width:${pct}%"></i></div>
+        <span class="muted">${pct}% · ${s.remaining_min??0}m</span>
+        <button class="btn sm danger cancel" data-id="${active.id}">Cancel</button>`;
+      el.appendChild(ad);
+    }
+    queue.forEach((j,i)=>{
+      const r=document.createElement('div'); r.className='qrow';
+      r.innerHTML=`<span class="idx">${i+1}</span>
+        <span class="lbl">${j.part_name?j.part_name+' — ':''}${j.file_name} <span class="muted">×${j.quantity}, plate ${j.plate}</span></span>
+        <button class="btn sm ghost up" data-id="${j.id}" ${i===0?'disabled':''}>▲</button>
+        <button class="btn sm ghost down" data-id="${j.id}" ${i===queue.length-1?'disabled':''}>▼</button>
+        <button class="btn sm start-one" data-id="${j.id}" ${(!active&&s.online)?'':'disabled'}>Start</button>
+        <button class="btn sm ghost del" data-id="${j.id}">✕</button>`;
+      el.appendChild(r);
+    });
+    if(!active&&!queue.length) el.insertAdjacentHTML('beforeend','<div class="muted">Queue empty.</div>');
+    wrap.appendChild(el);
+
+    el.querySelector('.start-next').onclick=()=>act(`/api/printers/${p.id}/start-next`,'POST');
+    el.querySelectorAll('.start-one').forEach(b=>b.onclick=()=>act(`/api/jobs/${b.dataset.id}/start`,'POST'));
+    el.querySelectorAll('.cancel').forEach(b=>b.onclick=()=>{if(confirm('Cancel this print?'))act(`/api/jobs/${b.dataset.id}/cancel`,'POST');});
+    el.querySelectorAll('.del').forEach(b=>b.onclick=()=>act(`/api/jobs/${b.dataset.id}`,'DELETE'));
+    el.querySelectorAll('.up').forEach(b=>b.onclick=()=>move(p.id,queue,+b.dataset.id,-1));
+    el.querySelectorAll('.down').forEach(b=>b.onclick=()=>move(p.id,queue,+b.dataset.id,1));
+  }
+  // History
+  const hb=document.getElementById('history-body'); hb.innerHTML='';
+  const done=jobs.filter(j=>['success','failed','cancelled'].includes(j.status))
+                 .sort((a,b)=>new Date(b.ended_at||b.created_at)-new Date(a.ended_at||a.created_at));
+  if(!done.length) hb.innerHTML='<tr><td colspan="6" class="muted">No completed jobs yet.</td></tr>';
+  for(const j of done){
+    hb.insertAdjacentHTML('beforeend',`<tr>
+      <td>${fmtDate(j.ended_at)}</td><td>${j.printer_name||j.printer_id}</td>
+      <td>${j.part_name?j.part_name+' — ':''}${j.file_name||''}</td><td>${j.quantity}</td>
+      <td><span class="badge ${j.status}">${j.status}</span></td>
+      <td class="muted">${j.error_code?('err '+j.error_code):(j.status==='success'?'+'+j.quantity+' to part':'')}</td></tr>`);
+  }
+}
+
+async function act(url,method){
+  try{ await api(url,{method}); }catch(e){ alert(e.message); }
+  loadAll();
+}
+async function move(pid,queue,id,dir){
+  const ids=queue.map(j=>j.id); const i=ids.indexOf(id); const ni=i+dir;
+  if(ni<0||ni>=ids.length)return;
+  [ids[i],ids[ni]]=[ids[ni],ids[i]];
+  await api(`/api/printers/${pid}/queue/reorder`,{method:'POST',body:JSON.stringify({job_ids:ids})});
+  loadAll();
+}
+
+// Add dialog
+const dlg=document.getElementById('add-dialog');
+document.getElementById('add-btn').onclick=()=>{
+  document.getElementById('sel-printer').innerHTML=printers.map(p=>`<option value="${p.id}">${p.name}</option>`).join('');
+  const vf=files.filter(f=>f.verified);
+  document.getElementById('sel-file').innerHTML=vf.map(f=>`<option value="${f.id}" data-plate="${f.selected_plate}" data-qty="${f.quantity_per_print}">${f.original_filename}</option>`).join('');
+  syncFileDefaults(); dlg.showModal();
+};
+document.getElementById('add-cancel').onclick=()=>dlg.close();
+document.getElementById('sel-file').onchange=syncFileDefaults;
+function syncFileDefaults(){
+  const o=document.getElementById('sel-file').selectedOptions[0]; if(!o)return;
+  document.getElementById('in-plate').value=o.dataset.plate||1;
+  document.getElementById('in-qty').value=o.dataset.qty||1;
+}
+document.getElementById('add-form').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const body={printer_id:+document.getElementById('sel-printer').value,
+    file_id:+document.getElementById('sel-file').value,
+    plate:+document.getElementById('in-plate').value,
+    quantity:+document.getElementById('in-qty').value,
+    use_ams:document.getElementById('in-ams').checked};
+  const err=document.getElementById('add-error'); err.style.display='none';
+  try{ await api('/api/jobs',{method:'POST',body:JSON.stringify(body)}); dlg.close(); loadAll(); }
+  catch(ex){ err.textContent=ex.message; err.style.display='block'; }
+});
+
+loadAll();
+setInterval(loadAll,2500);
+</script>
+{% endblock %}

@@ -1,0 +1,283 @@
+{% extends "base.html" %}
+{% block title %}Printers — PrintMe{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Printers</h1>
+  <button id="add-btn" class="btn">+ Add printer</button>
+</div>
+
+<dialog id="add-dialog">
+  <form id="add-form" method="dialog">
+    <h2>Add printer</h2>
+    <label>Name<input name="name" required placeholder="Printer 1"></label>
+    <label>Model
+      <select name="model">
+        <option>H2D</option><option>H2S</option>
+        <option>X1C</option><option>P1S</option><option>A1</option>
+      </select>
+    </label>
+    <label>IP address<input name="ip_address" required placeholder="10.0.3.90"></label>
+    <label>LAN access code<input name="access_code" required placeholder="8 chars"></label>
+    <div class="dialog-actions">
+      <button value="cancel" class="btn ghost">Cancel</button>
+      <button id="add-submit" value="ok" class="btn">Add</button>
+    </div>
+    <div id="add-error" class="alert-error" style="display:none"></div>
+  </form>
+</dialog>
+
+<dialog id="rename-dialog">
+  <form id="rename-form">
+    <h2>Rename printer</h2>
+    <label>Name<input name="name" id="rename-input" required maxlength="80"></label>
+    <div class="dialog-actions">
+      <button type="button" id="rename-cancel" class="btn ghost">Cancel</button>
+      <button class="btn">Save</button>
+    </div>
+    <div id="rename-error" class="alert-error" style="display:none"></div>
+  </form>
+</dialog>
+
+<div id="printer-grid" class="grid"></div>
+
+<dialog id="cam-dialog">
+  <div class="cam-modal">
+    <div class="cam-modal-head"><b id="cam-title"></b><button id="cam-close" class="btn ghost sm">✕</button></div>
+    <iframe id="cam-frame" allow="autoplay" allowfullscreen></iframe>
+    <div id="cam-msg" class="muted"></div>
+  </div>
+</dialog>
+
+<template id="card-tpl">
+  <div class="card">
+    <div class="card-head">
+      <span class="dot"></span>
+      <span class="pname"></span>
+      <span class="pmodel muted"></span>
+      <button class="rename btn ghost sm" title="Rename">✎</button>
+      <button class="del btn ghost sm" title="Remove">✕</button>
+    </div>
+    <div class="state-row"><span class="gstate badge"></span><span class="pip muted"></span></div>
+    <div class="cam-wrap"><img class="cam" alt="" hidden><span class="cam-off muted">no camera</span></div>
+    <div class="temps">
+      <div><span class="muted">Nozzle</span><b class="noz"></b></div>
+      <div><span class="muted">Bed</span><b class="bed"></b></div>
+      <div><span class="muted">Chamber</span><b class="cham"></b></div>
+    </div>
+    <div class="progress-wrap"><div class="progress-bar"><i></i></div><span class="ptext muted"></span></div>
+    <div class="ams-row"></div>
+    <div class="controls">
+      <button class="btn sm act" data-act="resume">▶ Resume</button>
+      <button class="btn sm act" data-act="pause">⏸ Pause</button>
+      <button class="btn sm act danger" data-act="stop">⏹ Stop</button>
+      <button class="btn sm ghost cam-btn">📷 Live</button>
+      <button class="btn sm ghost sync-btn" title="Refresh settings & loaded filaments">⟳ Sync</button>
+    </div>
+  </div>
+</template>
+
+<style>
+.page-head { display:flex; align-items:center; justify-content:space-between; }
+.btn { background:var(--accent); color:#06240f; border:0; border-radius:8px; padding:8px 14px; font-weight:600; cursor:pointer; }
+.btn.ghost { background:var(--panel-2); color:var(--text); border:1px solid var(--border); }
+.btn.sm { padding:5px 10px; font-size:12px; }
+.btn.danger { background:var(--danger); color:#fff; }
+.card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:16px; display:flex; flex-direction:column; gap:10px; }
+.card-head { display:flex; align-items:center; gap:8px; }
+.card-head .pname { font-weight:700; }
+.card-head .rename { margin-left:auto; }
+.dot { width:10px; height:10px; border-radius:50%; background:#555; }
+.dot.online { background:var(--accent); box-shadow:0 0 8px var(--accent); }
+.badge { font-size:11px; padding:2px 8px; border-radius:999px; background:var(--panel-2); border:1px solid var(--border); }
+.temps { display:flex; gap:16px; font-size:14px; }
+.temps div { display:flex; flex-direction:column; }
+.progress-wrap { display:flex; align-items:center; gap:8px; }
+.progress-bar { flex:1; height:8px; background:var(--panel-2); border-radius:999px; overflow:hidden; }
+.progress-bar i { display:block; height:100%; width:0; background:var(--accent); }
+.ams-row { display:flex; gap:6px; flex-wrap:wrap; }
+.tray { display:flex; align-items:center; gap:5px; font-size:11px; background:var(--panel-2); border:1px solid var(--border); border-radius:6px; padding:2px 6px; }
+.swatch { width:12px; height:12px; border-radius:3px; border:1px solid #0006; }
+.controls { display:flex; gap:6px; margin-top:4px; flex-wrap:wrap; }
+.cam-wrap { position:relative; background:#000; border-radius:8px; overflow:hidden; aspect-ratio:16/9; display:grid; place-items:center; }
+.cam-wrap .cam { width:100%; height:100%; object-fit:cover; cursor:pointer; }
+.cam-wrap .cam-off { position:absolute; font-size:12px; }
+.cam-modal { display:flex; flex-direction:column; gap:10px; }
+.cam-modal-head { display:flex; align-items:center; justify-content:space-between; }
+#cam-frame { width:70vw; max-width:900px; aspect-ratio:16/9; border:0; border-radius:8px; background:#000; }
+#cam-dialog { width:auto; }
+dialog { background:var(--panel); color:var(--text); border:1px solid var(--border); border-radius:12px; padding:24px; width:340px; }
+dialog::backdrop { background:#000a; }
+dialog form { display:flex; flex-direction:column; gap:12px; }
+dialog label { display:flex; flex-direction:column; gap:5px; font-size:13px; color:var(--muted); }
+dialog input, dialog select { padding:9px; border-radius:8px; border:1px solid var(--border); background:var(--panel-2); color:var(--text); }
+.dialog-actions { display:flex; gap:8px; justify-content:flex-end; }
+</style>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const grid = document.getElementById('printer-grid');
+const cards = new Map();
+
+function hexColor(c) {
+  if (!c) return 'transparent';
+  const h = c.length >= 6 ? c.slice(0, 6) : c;
+  return '#' + h;
+}
+
+function renderCard(p) {
+  let el = cards.get(p.id);
+  if (!el) {
+    el = document.getElementById('card-tpl').content.firstElementChild.cloneNode(true);
+    el.querySelector('.del').onclick = () => removePrinter(p.id, p.name);
+    el.querySelector('.rename').onclick = () =>
+      openRename(p.id, el.querySelector('.pname').textContent);
+    el.querySelector('.sync-btn').onclick = (e) => syncPrinter(p.id, e.currentTarget);
+    el.querySelectorAll('.act').forEach(b =>
+      b.onclick = () => command(p.id, b.dataset.act));
+    el.querySelector('.cam-btn').onclick = () => openCamera(p);
+    el.querySelector('.cam').onclick = () => openCamera(p);
+    cards.set(p.id, el);
+    grid.appendChild(el);
+  }
+  const s = p.status || {};
+  el.querySelector('.pname').textContent = p.name;
+  el.querySelector('.pmodel').textContent = p.model;
+  el.querySelector('.pip').textContent = p.ip_address + (p.serial ? ' · ' + p.serial : '');
+  el.querySelector('.dot').classList.toggle('online', !!s.online);
+  el.querySelector('.gstate').textContent = s.online ? (s.gcode_state || '—') : 'OFFLINE';
+  const t = (v) => (v === null || v === undefined) ? '—' : v.toFixed(0) + '°';
+  el.querySelector('.noz').textContent = `${t(s.nozzle_temp)} / ${t(s.nozzle_target)}`;
+  el.querySelector('.bed').textContent = `${t(s.bed_temp)} / ${t(s.bed_target)}`;
+  el.querySelector('.cham').textContent = t(s.chamber_temp);
+  const pct = s.progress_pct ?? 0;
+  el.querySelector('.progress-bar i').style.width = pct + '%';
+  el.querySelector('.ptext').textContent =
+    `${pct}% · L${s.layer_num ?? 0}/${s.total_layers ?? 0} · ${s.remaining_min ?? 0}m`;
+  const ams = el.querySelector('.ams-row');
+  ams.innerHTML = '';
+  (s.ams || []).forEach(tr => {
+    const d = document.createElement('span');
+    d.className = 'tray';
+    d.innerHTML = `<span class="swatch" style="background:${hexColor(tr.color)}"></span>${tr.empty ? '—' : tr.type}`;
+    ams.appendChild(d);
+  });
+  // Live snapshot thumbnail (refreshes on each poll).
+  const cam = el.querySelector('.cam'), camOff = el.querySelector('.cam-off');
+  if (s.online) {
+    const img = new Image();
+    img.onload = () => { cam.src = img.src; cam.hidden = false; camOff.style.display = 'none'; };
+    img.onerror = () => { cam.hidden = true; camOff.style.display = ''; };
+    img.src = `/api/printers/${p.id}/camera/snapshot?t=${Date.now()}`;
+  } else { cam.hidden = true; camOff.textContent = 'offline'; camOff.style.display = ''; }
+}
+
+async function openCamera(p) {
+  const dlg = document.getElementById('cam-dialog');
+  document.getElementById('cam-title').textContent = p.name + ' — live';
+  const frame = document.getElementById('cam-frame'), msg = document.getElementById('cam-msg');
+  frame.src = 'about:blank'; msg.textContent = 'Connecting…';
+  dlg.showModal();
+  try {
+    const info = await api(`/api/printers/${p.id}/camera`);
+    if (info.available) {
+      frame.src = `http://${location.hostname}:${info.port}/stream.html?src=${info.stream}`;
+      msg.textContent = '';
+    } else {
+      msg.textContent = info.reason || 'Camera not available (is the printer online and go2rtc running?)';
+    }
+  } catch (e) { msg.textContent = 'Camera error: ' + e.message; }
+}
+document.getElementById('cam-close').onclick = () => {
+  document.getElementById('cam-frame').src = 'about:blank';
+  document.getElementById('cam-dialog').close();
+};
+
+async function refresh() {
+  try {
+    const printers = await api('/api/printers');
+    const ids = new Set(printers.map(p => p.id));
+    for (const [id, el] of cards) if (!ids.has(id)) { el.remove(); cards.delete(id); }
+    printers.forEach(renderCard);
+  } catch (e) { /* transient */ }
+}
+
+async function command(id, action) {
+  try { await api(`/api/printers/${id}/command`, { method: 'POST', body: JSON.stringify({ action }) }); }
+  catch (e) { alert('Command failed: ' + e.message); }
+  refresh();
+}
+
+async function removePrinter(id, name) {
+  if (!confirm(`Remove "${name}"?`)) return;
+  await api(`/api/printers/${id}`, { method: 'DELETE' });
+  refresh();
+}
+
+// Force a fresh MQTT pushall — refreshes settings and loaded AMS filaments.
+async function syncPrinter(id, btn) {
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⟳ Syncing…';
+  try {
+    await api(`/api/printers/${id}/command`, { method: 'POST', body: JSON.stringify({ action: 'pushall' }) });
+    btn.textContent = '✓ Synced';
+  } catch (e) {
+    btn.textContent = '✗ Failed';
+  }
+  setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 1500);
+}
+
+// Rename dialog
+let renameId = null;
+const renameDialog = document.getElementById('rename-dialog');
+function openRename(id, currentName) {
+  renameId = id;
+  const input = document.getElementById('rename-input');
+  input.value = currentName;
+  document.getElementById('rename-error').style.display = 'none';
+  renameDialog.showModal();
+  input.select();
+}
+document.getElementById('rename-cancel').onclick = () => renameDialog.close();
+document.getElementById('rename-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const name = document.getElementById('rename-input').value.trim();
+  const errBox = document.getElementById('rename-error');
+  errBox.style.display = 'none';
+  if (!name) return;
+  try {
+    await api(`/api/printers/${renameId}`, { method: 'PUT', body: JSON.stringify({ name }) });
+    renameDialog.close();
+    refresh();
+  } catch (e) {
+    errBox.textContent = e.message;
+    errBox.style.display = 'block';
+  }
+});
+
+// Add dialog
+const dialog = document.getElementById('add-dialog');
+document.getElementById('add-btn').onclick = () => dialog.showModal();
+document.getElementById('add-form').addEventListener('submit', async (ev) => {
+  if (ev.submitter && ev.submitter.value !== 'ok') return;
+  ev.preventDefault();
+  const fd = new FormData(ev.target);
+  const body = Object.fromEntries(fd.entries());
+  const errBox = document.getElementById('add-error');
+  errBox.style.display = 'none';
+  try {
+    await api('/api/printers', { method: 'POST', body: JSON.stringify(body) });
+    ev.target.reset();
+    dialog.close();
+    refresh();
+  } catch (e) {
+    errBox.textContent = 'Could not add printer: ' + e.message;
+    errBox.style.display = 'block';
+  }
+});
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+{% endblock %}

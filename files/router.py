@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+import io
+import zipfile
+
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, Response
+from sqlalchemy.orm import Session
+
+from core.database import get_db
+from core.templates import templates
+from files import service
+from files.schemas import (
+    FileRead,
+    FileUpdate,
+    PartCreate,
+    PartRead,
+    PartUpdate,
+    TransferRequest,
+)
+from printers import service as printer_service
+from printers.ftp_client import upload as ftp_upload
+
+router = APIRouter()
+
+
+# --- HTML page ---
+@router.get("/files", response_class=HTMLResponse, include_in_schema=False)
+def files_page(request: Request):
+    return templates.TemplateResponse(request, "files.html", {})
+
+
+# --- Files API ---
+@router.get("/api/files", response_model=list[FileRead])
+def api_list_files(db: Session = Depends(get_db)):
+    return service.list_files(db)
+
+
+@router.post("/api/files/upload", response_model=FileRead, status_code=201)
+async def api_upload(file: UploadFile = File(...), db: Session = Depends(get_db)):
+    name = file.filename or "upload.gcode.3mf"
+    if not name.lower().endswith(".3mf"):
+        raise HTTPException(400, "Only .gcode.3mf files are accepted")
+    data = await file.read()
+    pf = service.save_upload(db, name, data)
+    return pf
+
+
+@router.get("/api/files/{file_id}")
+def api_get_file(file_id: int, db: Session = Depends(get_db)):
+    pf = service.get_file(db, file_id)
+    if not pf:
+        raise HTTPException(404, "File not found")
+    out = FileRead.model_validate(pf).model_dump()
+    out["plates"] = service.plates_detail(pf)
+    return out
+
+
+@router.patch("/api/files/{file_id}", response_model=FileRead)
+def api_update_file(file_id: int, data: FileUpdate, db: Session = Depends(get_db)):
+    pf = service.get_file(db, file_id)
+    if not pf:
+        raise HTTPException(404, "File not found")
+    if data.part_id is not None and not service.get_part(db, data.part_id):
+        raise HTTPException(400, "Part not found")
+    return service.update_file(db, pf, data)
+
+
+@router.delete("/api/files/{file_id}", status_code=204)
+def api_delete_file(file_id: int, db: Session = Depends(get_db)):
+    pf = service.get_file(db, file_id)
+    if not pf:
+        raise HTTPException(404, "File not found")
+    service.delete_file(db, pf)
+
+
+@router.get("/api/files/{file_id}/thumbnail")
+def api_thumbnail(file_id: int, db: Session = Depends(get_db)):
+    pf = service.get_file(db, file_id)
+    if not pf:
+        raise HTTPException(404, "File not found")
+    plates = service.plates_detail(pf)
+    thumb = plates[0].get("thumbnail") if plates else None
+    if not thumb:
+        raise HTTPException(404, "No thumbnail")
+    try:
+        with zipfile.ZipFile(service.stored_path(pf)) as zf:
+            png = zf.read(thumb)
+    except (KeyError, OSError, zipfile.BadZipFile):
+        raise HTTPException(404, "Thumbnail not available")
+    # no-cache: force revalidation so a re-uploaded/replaced file's preview never
+    # shows a stale cached image. The frontend also appends a ?v=<sha> buster.
+    return Response(png, media_type="image/png",
+                    headers={"Cache-Control": "no-cache"})
+
+
+@router.post("/api/files/{file_id}/transfer")
+def api_transfer(file_id: int, req: TransferRequest, db: Session = Depends(get_db)):
+    """Send the file to a printer's SD card over FTPS (blocking — threadpooled)."""
+    pf = service.get_file(db, file_id)
+    if not pf:
+        raise HTTPException(404, "File not found")
+    if not pf.verified:
+        raise HTTPException(400, "File failed verification; refusing to transfer")
+    printer = printer_service.get(db, req.printer_id)
+    if not printer:
+        raise HTTPException(404, "Printer not found")
+    remote_name = pf.original_filename
+    try:
+        ftp_upload(printer.ip_address, printer.access_code,
+                   str(service.stored_path(pf)), remote_name)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"Transfer failed: {exc}")
+    return {"ok": True, "remote_name": remote_name, "printer_id": printer.id}
+
+
+# --- Parts API ---
+@router.get("/api/parts", response_model=list[PartRead])
+def api_list_parts(db: Session = Depends(get_db)):
+    return service.list_parts(db)
+
+
+@router.post("/api/parts", response_model=PartRead, status_code=201)
+def api_create_part(data: PartCreate, db: Session = Depends(get_db)):
+    if service.get_part_by_name(db, data.name):
+        raise HTTPException(409, "A part with that name already exists")
+    return service.create_part(db, data)
+
+
+@router.put("/api/parts/{part_id}", response_model=PartRead)
+def api_update_part(part_id: int, data: PartUpdate, db: Session = Depends(get_db)):
+    part = service.get_part(db, part_id)
+    if not part:
+        raise HTTPException(404, "Part not found")
+    if data.name and data.name != part.name and service.get_part_by_name(db, data.name):
+        raise HTTPException(409, "A part with that name already exists")
+    return service.update_part(db, part, data)
+
+
+@router.delete("/api/parts/{part_id}", status_code=204)
+def api_delete_part(part_id: int, db: Session = Depends(get_db)):
+    part = service.get_part(db, part_id)
+    if not part:
+        raise HTTPException(404, "Part not found")
+    service.delete_part(db, part)

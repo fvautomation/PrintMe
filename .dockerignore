@@ -1,0 +1,30 @@
+# Keep the build context small + avoid shipping host-specific junk.
+.venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+
+# Runtime data — lives in a volume, never in the image.
+storage/
+*.db
+*.db-wal
+*.db-shm
+
+# Local config + secrets — pass config as env vars / compose instead.
+.env
+
+# Bundled Windows binaries from the bare-Python setup (Linux builds come from the image).
+bin/
+go2rtc.yaml
+
+# Logs, dev-only, and VCS.
+*.log
+app.out
+app.err
+boot*.log
+boot*.err
+spikes/
+tests/
+.git/
+.gitignore

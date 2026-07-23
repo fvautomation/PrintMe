@@ -1,0 +1,102 @@
+"""Statistics — all derived from the jobs table (the audit log), joined to files
+and parts. No separate counters: totals are always a live aggregation, so they
+stay correct if jobs are edited/deleted.
+
+Counting rule (per the product decision): each SUCCESSFUL job credits its
+`quantity` (objects on the plate) to its part; filament/time are counted once
+per successful print (one plate run = one job).
+"""
+from __future__ import annotations
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from files.models import Part, PrintFile
+from jobs.models import CANCELLED, FAILED, SUCCESS, Job
+from printers.models import Printer
+
+
+def _duration_s(job: Job) -> int:
+    if job.started_at and job.ended_at:
+        return max(0, int((job.ended_at - job.started_at).total_seconds()))
+    return 0
+
+
+def printer_stats(db: Session) -> list[dict]:
+    out = []
+    printers = list(db.scalars(select(Printer).order_by(Printer.name)))
+    for p in printers:
+        jobs = list(db.scalars(select(Job).where(Job.printer_id == p.id)))
+        succ = [j for j in jobs if j.status == SUCCESS]
+        failed = sum(1 for j in jobs if j.status == FAILED)
+        cancelled = sum(1 for j in jobs if j.status == CANCELLED)
+        finished = len(succ) + failed
+        # filament/time from the linked files (one plate run per successful job)
+        filament_g = 0.0
+        est_time_s = 0
+        actual_time_s = 0
+        for j in succ:
+            pf = db.get(PrintFile, j.file_id)
+            if pf:
+                filament_g += pf.total_weight_g or 0.0
+                est_time_s += pf.total_time_s or 0
+            actual_time_s += _duration_s(j)
+        out.append({
+            "printer_id": p.id,
+            "name": p.name,
+            "model": p.model,
+            "total_jobs": len(jobs),
+            "success": len(succ),
+            "failed": failed,
+            "cancelled": cancelled,
+            "success_rate": round(100 * len(succ) / finished, 1) if finished else None,
+            "parts_produced": sum(j.quantity for j in succ),
+            "filament_g": round(filament_g, 1),
+            "print_hours": round((actual_time_s or est_time_s) / 3600, 1),
+        })
+    return out
+
+
+def part_stats(db: Session) -> list[dict]:
+    """Total produced per unique part (the headline metric), plus prints/fails."""
+    rows = db.execute(
+        select(
+            Job.part_id,
+            func.sum(func.iif(Job.status == SUCCESS, Job.quantity, 0)),
+            func.sum(func.iif(Job.status == SUCCESS, 1, 0)),
+            func.sum(func.iif(Job.status == FAILED, 1, 0)),
+            func.max(func.iif(Job.status == SUCCESS, Job.ended_at, None)),
+        ).where(Job.part_id.is_not(None)).group_by(Job.part_id)
+    ).all()
+
+    stat_by_part = {r[0]: r for r in rows}
+    out = []
+    for part in db.scalars(select(Part).order_by(Part.name)):
+        r = stat_by_part.get(part.id)
+        out.append({
+            "part_id": part.id,
+            "name": part.name,
+            "number": part.number,
+            "produced": int(r[1]) if r and r[1] else 0,
+            "successful_prints": int(r[2]) if r and r[2] else 0,
+            "failed_prints": int(r[3]) if r and r[3] else 0,
+            "last_printed": (r[4].isoformat() if r and r[4] else None),
+        })
+    out.sort(key=lambda d: d["produced"], reverse=True)
+    return out
+
+
+def summary(db: Session) -> dict:
+    printers = printer_stats(db)
+    parts = part_stats(db)
+    return {
+        "printers": len(printers),
+        "printers_online": None,  # filled by router (needs live manager)
+        "total_jobs": sum(p["total_jobs"] for p in printers),
+        "total_success": sum(p["success"] for p in printers),
+        "total_failed": sum(p["failed"] for p in printers),
+        "total_parts_produced": sum(p["parts_produced"] for p in printers),
+        "total_filament_g": round(sum(p["filament_g"] for p in printers), 1),
+        "total_print_hours": round(sum(p["print_hours"] for p in printers), 1),
+        "unique_parts": len(parts),
+    }

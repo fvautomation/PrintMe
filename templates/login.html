@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Sign in — PrintMe{% endblock %}
+{% block content %}
+<div class="login-wrap">
+  <form class="login-card" method="post" action="/login">
+    <h1>PrintMe</h1>
+    <p class="muted">Bambu printer fleet manager</p>
+    {% if error %}<div class="alert-error">{{ error }}</div>{% endif %}
+    <label>Username<input name="username" autocomplete="username" autofocus></label>
+    <label>Password<input name="password" type="password" autocomplete="current-password"></label>
+    <button type="submit">Sign in</button>
+  </form>
+</div>
+{% endblock %}

@@ -1,0 +1,40 @@
+# PrintMe — container orchestration.
+#
+# Secrets/config are pulled from the existing ./.env via ${VAR} substitution (NOT
+# env_file — that .env's STORAGE_DIR is a Windows host path that must NOT leak into
+# the Linux container). Container paths (STORAGE_DIR, GO2RTC_*, APP_*) come from the
+# Dockerfile ENV. Run: docker compose up -d --build
+
+services:
+  printme:
+    build: .
+    image: printme:latest
+    container_name: printme
+    restart: unless-stopped
+
+    environment:
+      # Secrets + session config, reused from ./.env (compose substitutes these).
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-changeme}
+      SESSION_MAX_AGE: ${SESSION_MAX_AGE:-1209600}
+      SESSION_HTTPS_ONLY: ${SESSION_HTTPS_ONLY:-false}
+      DEBUG: ${DEBUG:-false}
+      # STORAGE_DIR, GO2RTC_BIN/CONFIG, FFMPEG_BIN, APP_HOST/PORT are set in the image.
+
+    ports:
+      - "8887:8887"        # app UI/API
+      - "1984:1984"        # go2rtc player/API — browser connects here DIRECTLY
+      - "8555:8555"        # go2rtc WebRTC media (TCP)
+      - "8555:8555/udp"    # go2rtc WebRTC media (UDP) — needed for low-latency live view
+
+    volumes:
+      # One named volume at /data holds both the generated go2rtc.yaml (/data) and
+      # the SQLite DB + uploads (/data/storage). Survives image rebuilds.
+      - printme-data:/data
+
+    # Bridge networking is sufficient: printers are reached by explicit unicast IP
+    # (MQTT/FTPS), no multicast/discovery — the WSL2 VM routes to the LAN fine.
+
+volumes:
+  printme-data:

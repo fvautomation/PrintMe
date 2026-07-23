@@ -1,0 +1,277 @@
+{% extends "base.html" %}
+{% block title %}Files — PrintMe{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>File library</h1>
+  <div class="head-actions">
+    <button id="parts-btn" class="btn ghost">Manage parts</button>
+    <label class="btn" for="file-input">+ Upload .3mf</label>
+    <input id="file-input" type="file" accept=".3mf" multiple hidden>
+  </div>
+</div>
+<div id="upload-status" class="muted" style="min-height:18px"></div>
+
+<div class="tbl-wrap">
+<table class="tbl">
+  <thead><tr>
+    <th></th><th>File</th><th>Part</th><th>Plates</th><th>Objects</th>
+    <th>Filament</th><th>Time</th><th>Verified</th><th></th>
+  </tr></thead>
+  <tbody id="files-body"></tbody>
+</table>
+</div>
+
+<dialog id="parts-dialog">
+  <div class="parts-mgr">
+    <div class="parts-head">
+      <h2>Parts</h2>
+      <button id="parts-close" class="icon-btn" title="Close">✕</button>
+    </div>
+    <p class="parts-explain">
+      A <strong>Part</strong> is a physical object you print. Assign uploaded files to
+      a Part so PrintMe can total how many of each part you've made across the whole
+      fleet. Create one Part per real-world object (e.g. a tray clip), then point its
+      file revisions at it from the <em>Part</em> column.
+    </p>
+    <ul id="parts-list"></ul>
+    <form id="part-form">
+      <div class="part-form-row">
+        <input name="name" placeholder="Part name" required>
+        <input name="number" placeholder="Part # (optional)">
+      </div>
+      <input name="description" placeholder="Description (optional)">
+      <div class="dialog-actions"><button class="btn sm">Add part</button></div>
+    </form>
+  </div>
+</dialog>
+
+<style>
+.page-head{display:flex;align-items:center;justify-content:space-between}
+.head-actions{display:flex;gap:8px;align-items:center}
+.btn{background:var(--accent);color:#06240f;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
+.btn.ghost{background:var(--panel-2);color:var(--text);border:1px solid var(--border)}
+.btn.sm{padding:5px 10px;font-size:12px}
+.icon-btn{background:transparent;color:var(--muted);border:0;border-radius:6px;padding:3px 6px;font-size:13px;line-height:1;cursor:pointer}
+.icon-btn:hover{background:var(--panel-2);color:var(--text)}
+.tbl{width:100%;border-collapse:collapse;margin-top:14px;font-size:14px}
+.tbl th{text-align:left;color:var(--muted);font-weight:600;font-size:12px;padding:8px;border-bottom:1px solid var(--border)}
+.tbl td{padding:8px;border-bottom:1px solid var(--border);vertical-align:middle}
+.thumb{width:44px;height:44px;border-radius:6px;object-fit:cover;background:var(--panel-2);border:1px solid var(--border)}
+.badge{font-size:11px;padding:2px 8px;border-radius:999px}
+.badge.ok{background:rgba(34,197,94,.15);color:#86efac;border:1px solid var(--accent)}
+.badge.bad{background:rgba(239,68,68,.12);color:#fca5a5;border:1px solid var(--danger)}
+.rowbtns{display:flex;gap:6px;justify-content:flex-end}
+select,input{background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px}
+dialog{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:12px;padding:24px;width:460px;max-width:calc(100vw - 32px)}
+dialog::backdrop{background:#000a}
+
+/* File name cell + inline rename */
+.fname-row{display:flex;align-items:center;gap:6px}
+.fname{font-weight:600}
+.ferr{color:#fca5a5;font-size:12px}
+.rename-wrap{display:flex;gap:6px;align-items:center}
+.rename-wrap input{flex:1;min-width:120px}
+
+/* Parts dialog */
+.parts-head{display:flex;align-items:center;justify-content:space-between}
+.parts-head h2{margin:0;font-size:18px}
+.parts-explain{font-size:13px;color:var(--muted);line-height:1.5;background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin:12px 0}
+.parts-explain strong{color:var(--text)}
+#parts-list{list-style:none;padding:0;margin:0;max-height:300px;overflow:auto}
+.part-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px}
+.part-item .part-name{font-weight:600}
+.part-item .part-desc{font-size:12px;margin-top:2px}
+.part-actions{display:flex;gap:2px;flex-shrink:0}
+.parts-empty{color:var(--muted);padding:8px 0}
+.part-edit{display:flex;flex-direction:column;gap:6px;width:100%}
+.part-edit-row{display:flex;gap:6px}
+.part-edit input{flex:1;min-width:0}
+.part-edit .dialog-actions{margin:0}
+#part-form{display:flex;flex-direction:column;gap:8px;margin-top:14px;padding-top:14px;border-top:1px solid var(--border)}
+.part-form-row{display:flex;gap:8px}
+.part-form-row input[name=name]{flex:2}
+.part-form-row input[name=number]{flex:1}
+#part-form input{width:100%}
+.dialog-actions{display:flex;justify-content:flex-end;gap:6px;margin-top:4px}
+</style>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let parts = [], printers = [], files = [];
+const fmtTime = s => !s ? '—' : (s>=3600? Math.floor(s/3600)+'h '+Math.round(s%3600/60)+'m' : Math.round(s/60)+'m');
+const fmtSize = b => (b/1048576).toFixed(1)+' MB';
+const baseName = n => n.replace(/\.gcode\.3mf$/i,'').replace(/\.3mf$/i,'');
+
+async function loadAll() {
+  [parts, printers] = await Promise.all([api('/api/parts'), api('/api/printers')]);
+  files = await api('/api/files');
+  renderFiles();
+}
+
+function partOptions(sel) {
+  return ['<option value="">— unassigned —</option>']
+    .concat(parts.map(p => `<option value="${p.id}" ${p.id===sel?'selected':''}>${p.name}${p.number?' ('+p.number+')':''}</option>`))
+    .join('');
+}
+
+function renderFiles() {
+  const body = document.getElementById('files-body');
+  body.innerHTML = '';
+  if (!files.length) { body.innerHTML = '<tr><td colspan="9" class="muted">No files yet — upload a .gcode.3mf.</td></tr>'; return; }
+  for (const f of files) {
+    const fil = (f.total_weight_g||0).toFixed(1)+' g';
+    // Cache-buster keyed on the content hash so a replaced file never shows a stale preview.
+    const thumbSrc = `/api/files/${f.id}/thumbnail?v=${(f.sha256||'').slice(0,8)}`;
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${f.verified?`<img class="thumb" src="${thumbSrc}" onerror="this.style.visibility='hidden'">`:'<div class="thumb"></div>'}</td>
+      <td>
+        <div class="fname-row"><span class="fname">${f.original_filename}</span>
+          <button class="icon-btn rename" data-fid="${f.id}" title="Rename">✎</button></div>
+        <div class="muted">${fmtSize(f.size_bytes)}</div>${f.verify_error?`<div class="ferr">${f.verify_error}</div>`:''}</td>
+      <td><select data-fid="${f.id}" class="part-sel">${partOptions(f.part_id)}</select></td>
+      <td>${f.plate_count||'—'}</td>
+      <td>${f.total_objects||'—'}</td>
+      <td>${f.verified?fil:'—'}</td>
+      <td>${fmtTime(f.total_time_s)}</td>
+      <td>${f.verified?'<span class="badge ok">verified</span>':'<span class="badge bad">failed</span>'}</td>
+      <td><div class="rowbtns">
+        <select class="send-sel" data-fid="${f.id}" ${f.verified?'':'disabled'}>
+          <option value="">Send to…</option>
+          ${printers.map(p=>`<option value="${p.id}">${p.name}</option>`).join('')}
+        </select>
+        <button class="btn sm ghost del" data-fid="${f.id}">✕</button>
+      </div></td>`;
+    body.appendChild(tr);
+  }
+  body.querySelectorAll('.part-sel').forEach(s => s.onchange = () =>
+    api(`/api/files/${s.dataset.fid}`, {method:'PATCH', body:JSON.stringify({part_id: s.value?+s.value:null})}));
+  body.querySelectorAll('.rename').forEach(b => b.onclick = () =>
+    startRename(files.find(f => f.id === +b.dataset.fid), b));
+  body.querySelectorAll('.send-sel').forEach(s => s.onchange = async () => {
+    if (!s.value) return;
+    const pid = +s.value; s.disabled = true;
+    setStatus('Transferring to printer…');
+    try { await api(`/api/files/${s.dataset.fid}/transfer`, {method:'POST', body:JSON.stringify({printer_id:pid})}); setStatus('✓ Transferred.'); }
+    catch(e){ setStatus('✗ Transfer failed: '+e.message); }
+    s.value=''; s.disabled=false;
+  });
+  body.querySelectorAll('.del').forEach(b => b.onclick = async () => {
+    if(!confirm('Delete this file?')) return;
+    await api(`/api/files/${b.dataset.fid}`, {method:'DELETE'}); loadAll();
+  });
+}
+
+// Inline rename of a file's display / transfer name (extension kept server-side).
+function startRename(f, btn) {
+  if (!f) return;
+  const cell = btn.closest('td');
+  const input = document.createElement('input');
+  input.value = baseName(f.original_filename);
+  const save = document.createElement('button'); save.className = 'btn sm'; save.textContent = 'Save';
+  const cancel = document.createElement('button'); cancel.className = 'btn sm ghost'; cancel.textContent = 'Cancel';
+  const wrap = document.createElement('div'); wrap.className = 'rename-wrap';
+  wrap.append(input, save, cancel);
+  cell.innerHTML = ''; cell.appendChild(wrap);
+  input.focus(); input.select();
+  const doSave = async () => {
+    const v = input.value.trim();
+    if (!v) { renderFiles(); return; }
+    save.disabled = cancel.disabled = true;
+    try { await api(`/api/files/${f.id}`, {method:'PATCH', body:JSON.stringify({original_filename:v})}); await loadAll(); }
+    catch(e){ alert(e.message); renderFiles(); }
+  };
+  save.onclick = doSave;
+  cancel.onclick = () => renderFiles();
+  input.onkeydown = e => { if (e.key==='Enter') doSave(); else if (e.key==='Escape') renderFiles(); };
+}
+
+function setStatus(t){ document.getElementById('upload-status').textContent = t; }
+
+// Upload
+document.getElementById('file-input').addEventListener('change', async (e) => {
+  const list = [...e.target.files];
+  for (const file of list) {
+    setStatus(`Uploading ${file.name}…`);
+    const fd = new FormData(); fd.append('file', file);
+    try {
+      const res = await fetch('/api/files/upload', {method:'POST', body:fd});
+      if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+      const pf = await res.json();
+      setStatus(pf.verified ? `✓ ${file.name} verified (${pf.total_objects} obj, ${pf.plate_count} plate(s))` : `⚠ ${file.name}: ${pf.verify_error}`);
+    } catch(err){ setStatus(`✗ ${file.name}: ${err.message}`); }
+  }
+  e.target.value = '';
+  loadAll();
+});
+
+// Parts dialog
+const pd = document.getElementById('parts-dialog');
+document.getElementById('parts-btn').onclick = () => { renderParts(); pd.showModal(); };
+document.getElementById('parts-close').onclick = () => pd.close();
+document.getElementById('part-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const payload = Object.fromEntries(fd);
+  for (const k of ['number','description']) if (!payload[k]) delete payload[k];
+  try { await api('/api/parts', {method:'POST', body:JSON.stringify(payload)}); e.target.reset(); parts = await api('/api/parts'); renderParts(); loadAll(); }
+  catch(err){ alert(err.message); }
+});
+
+function renderParts(){
+  const ul = document.getElementById('parts-list');
+  ul.innerHTML = '';
+  if (!parts.length) { ul.innerHTML = '<li class="parts-empty">No parts yet — add one below.</li>'; return; }
+  parts.forEach(p => {
+    const li = document.createElement('li');
+    li.className = 'part-item';
+    li.innerHTML = `
+      <div class="part-info">
+        <div class="part-name">${p.name}${p.number?` <span class="muted">#${p.number}</span>`:''}</div>
+        ${p.description?`<div class="part-desc muted">${p.description}</div>`:''}
+      </div>
+      <div class="part-actions">
+        <button class="icon-btn edit" title="Edit">✎</button>
+        <button class="icon-btn del" title="Delete">✕</button>
+      </div>`;
+    li.querySelector('.edit').onclick = () => startEditPart(p, li);
+    li.querySelector('.del').onclick = async () => {
+      if(!confirm(`Delete part "${p.name}"? Files stay but become unassigned.`)) return;
+      await api(`/api/parts/${p.id}`, {method:'DELETE'}); parts = await api('/api/parts'); renderParts(); loadAll();
+    };
+    ul.appendChild(li);
+  });
+}
+
+// Inline edit of an existing part (name / number / description) via PUT.
+function startEditPart(p, li){
+  const name = document.createElement('input'); name.placeholder = 'Part name'; name.value = p.name;
+  const number = document.createElement('input'); number.placeholder = 'Part #'; number.value = p.number || '';
+  const desc = document.createElement('input'); desc.placeholder = 'Description'; desc.value = p.description || '';
+  const save = document.createElement('button'); save.className = 'btn sm'; save.textContent = 'Save';
+  const cancel = document.createElement('button'); cancel.className = 'btn sm ghost'; cancel.textContent = 'Cancel';
+  const row = document.createElement('div'); row.className = 'part-edit-row'; row.append(name, number);
+  const actions = document.createElement('div'); actions.className = 'dialog-actions'; actions.append(cancel, save);
+  const wrap = document.createElement('div'); wrap.className = 'part-edit'; wrap.append(row, desc, actions);
+  li.innerHTML = ''; li.appendChild(wrap);
+  name.focus(); name.select();
+  const doSave = async () => {
+    if (!name.value.trim()) { name.focus(); return; }
+    save.disabled = cancel.disabled = true;
+    try {
+      await api(`/api/parts/${p.id}`, {method:'PUT', body:JSON.stringify({
+        name: name.value.trim(),
+        number: number.value.trim() || null,
+        description: desc.value.trim() || null,
+      })});
+      parts = await api('/api/parts'); renderParts(); loadAll();
+    } catch(e){ alert(e.message); renderParts(); }
+  };
+  save.onclick = doSave;
+  cancel.onclick = () => renderParts();
+}
+
+loadAll();
+</script>
+{% endblock %}
