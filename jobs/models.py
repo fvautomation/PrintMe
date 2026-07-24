@@ -37,8 +37,11 @@ class Job(Base):
     printer_id: Mapped[int | None] = mapped_column(
         ForeignKey("printers.id", ondelete="CASCADE"), nullable=True, index=True
     )
-    file_id: Mapped[int] = mapped_column(
-        ForeignKey("print_files.id", ondelete="RESTRICT")
+    # Nullable so a file can be deleted while its terminal jobs stay as the
+    # audit log (their file_id is cleared, part_id/quantity keep stats intact).
+    # RESTRICT stays as a safety net — delete_file clears references first (#17).
+    file_id: Mapped[int | None] = mapped_column(
+        ForeignKey("print_files.id", ondelete="RESTRICT"), nullable=True
     )
     # Denormalized at creation so stats stay stable even if the file/part changes.
     part_id: Mapped[int | None] = mapped_column(

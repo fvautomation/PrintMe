@@ -5,8 +5,14 @@ thread background model, records success/failure from gcode_state:
 
   * gcode_state RUNNING/PAUSE/PREPARE/SLICING  -> mark that we've seen the print
     actually running (guards against a stale FINISH from the previous print).
-  * FINISH (after running)  -> SUCCESS  (credits quantity to the part).
-  * FAILED                  -> FAILED   (records the error code).
+  * FINISH, or progress reaching 100%  -> SUCCESS  (credits quantity to the part).
+  * FAILED                             -> FAILED   (records the error code).
+  * IDLE after running (no FINISH/100%) -> FAILED  (stopped on the printer).
+
+Completion is detected by FINISH *or* 100% progress: gcode_state is delta-merged
+and flips FINISH->IDLE quickly, so a 3s poll can miss the transient FINISH —
+progress holds at 100 through the finish/cooldown window and is the reliable
+signal that keeps a completed print from being left stuck in PRINTING (#18).
 
 Offline printers are left alone (no false failures); the job resumes tracking
 when telemetry returns.
@@ -67,15 +73,35 @@ class JobMonitor:
                     continue
                 gs = (status.gcode_state or "").upper()
 
+                pct = status.progress_pct
+                done = pct is not None and pct >= 100
+
                 if gs in _RUNNING_STATES:
                     # Print is actually running — now terminal states are trustworthy.
                     if not job.seen_running:
                         job.seen_running = True
                         db.commit()
-                elif job.seen_running and gs == "FINISH":
-                    service.mark_success(db, job)
-                elif job.seen_running and gs == "FAILED":
-                    service.mark_failed(db, job, str(status.error_code or ""))
+                    # 100% while still "running" (final cooldown) IS completion.
+                    # Catch it now, before the state can flip to IDLE and the
+                    # percent reset, so a finished print is never left stuck.
+                    if done:
+                        service.mark_success(db, job)
+                elif job.seen_running:
+                    # No longer running after we saw it run -> the print ended.
+                    # Detect completion by FINISH *or* 100% progress: gcode_state
+                    # is delta-merged and flips FINISH->IDLE quickly, so a 3s poll
+                    # can miss the transient FINISH. Progress stays at 100 through
+                    # the whole finish/cooldown window, so it's the reliable signal.
+                    if gs == "FINISH" or done:
+                        service.mark_success(db, job)
+                    elif gs == "FAILED":
+                        service.mark_failed(db, job, str(status.error_code or ""))
+                    elif gs == "IDLE":
+                        # Fell back to idle without FINISH/100% -> stopped or
+                        # cancelled on the printer itself.
+                        service.mark_failed(db, job,
+                                            str(status.error_code or "") or "stopped")
+                    # any other transient state: wait for the next poll
                 elif not job.seen_running:
                     # Haven't seen it run yet. A FINISH/FAILED here is almost always
                     # STALE state left over from the previous print — do NOT conclude

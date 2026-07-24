@@ -148,7 +148,32 @@ def update_file(db: Session, pf: PrintFile, data: FileUpdate) -> PrintFile:
     return pf
 
 
+class FileInUseError(Exception):
+    """Raised when a file can't be deleted because a print is using it now."""
+
+
 def delete_file(db: Session, pf: PrintFile) -> None:
+    """Delete a file and its on-disk bytes.
+
+    Jobs are the durable audit log (stats derive from them), so terminal jobs
+    (success/failed/cancelled) keep their rows with file_id cleared to NULL —
+    part_id + quantity are denormalized, so parts-produced totals survive. Any
+    still-QUEUED jobs for this file are just pending intent and are removed. An
+    ACTIVE (starting/printing) job blocks deletion (#17).
+    """
+    # Local import avoids a files<->jobs import cycle.
+    from jobs.models import ACTIVE_STATES, QUEUED, Job
+
+    jobs = list(db.scalars(select(Job).where(Job.file_id == pf.id)))
+    if any(j.status in ACTIVE_STATES for j in jobs):
+        raise FileInUseError(
+            "This file is being printed right now — cancel the job first.")
+    for job in jobs:
+        if job.status == QUEUED:
+            db.delete(job)          # pending intent for a now-deleted file
+        else:
+            job.file_id = None      # keep the history row; clear the reference
+
     try:
         stored_path(pf).unlink(missing_ok=True)
     except OSError as exc:

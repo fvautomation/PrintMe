@@ -19,7 +19,7 @@ class JobRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     printer_id: int | None
-    file_id: int
+    file_id: int | None          # NULL after the source file is deleted (#17)
     part_id: int | None
     plate: int
     quantity: int

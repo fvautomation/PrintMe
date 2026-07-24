@@ -71,7 +71,10 @@ def api_delete_file(file_id: int, db: Session = Depends(get_db)):
     pf = service.get_file(db, file_id)
     if not pf:
         raise HTTPException(404, "File not found")
-    service.delete_file(db, pf)
+    try:
+        service.delete_file(db, pf)
+    except service.FileInUseError as exc:
+        raise HTTPException(409, str(exc))
 
 
 @router.get("/api/files/{file_id}/thumbnail")

@@ -171,7 +171,11 @@ function renderFiles() {
   });
   body.querySelectorAll('.del').forEach(b => b.onclick = async () => {
     if(!confirm('Delete this file?')) return;
-    await api(`/api/files/${b.dataset.fid}`, {method:'DELETE'}); loadAll();
+    try {
+      await api(`/api/files/${b.dataset.fid}`, {method:'DELETE'});
+      setStatus('✓ File deleted.');
+      loadAll();
+    } catch(e){ setStatus('✗ Delete failed: '+e.message); }
   });
 }
 
