@@ -33,8 +33,21 @@ const t=v=>(v==null)?'—':v.toFixed(0)+'°';
 const SNAPSHOT_MS=30000;          // camera image refresh cadence
 const cards={};                   // printer id -> card element (built once, updated in place)
 
+// The tiles and the printer grid are independent: each renders from its own
+// endpoint and swallows its own failure, so a broken stats aggregation can
+// never take the printer cards down with it.
 async function load(){
-  const [sum,printers]=await Promise.all([api('/api/stats/summary'),api('/api/printers')]);
+  await Promise.allSettled([loadTiles(),loadPrinters()]);
+}
+
+async function loadTiles(){
+  let sum;
+  try{ sum=await api('/api/stats/summary'); }
+  catch(e){
+    document.getElementById('tiles').innerHTML=
+      `<div class="tile"><div class="v">—</div><div class="l">Stats unavailable (${e.message})</div></div>`;
+    return;
+  }
   document.getElementById('tiles').innerHTML=[
     ['v accent',sum.total_parts_produced,'Parts produced'],
     ['v',`${sum.printers_online}/${sum.printers}`,'Online'],
@@ -43,6 +56,10 @@ async function load(){
     ['v',fmtG(sum.total_filament_g),'Filament'],
     ['v',sum.total_print_hours+' h','Print time'],
   ].map(([c,v,l])=>`<div class="tile"><div class="${c}">${v}</div><div class="l">${l}</div></div>`).join('');
+}
+
+async function loadPrinters(){
+  const printers=await api('/api/printers');
 
   // Fleet alert banner: any online printer with an active fault / HMS alert (#14).
   const banner=document.getElementById('alert-banner');

@@ -5,6 +5,7 @@
   <h1>Print queues &amp; jobs</h1>
   <button id="add-btn" class="btn">+ Add to queue</button>
 </div>
+<div id="load-error" class="alert-error" style="display:none"></div>
 
 <section id="backlog-section" style="display:none">
   <h2 style="margin-top:6px">General queue <span class="muted" style="font-size:13px">— unassigned, pull onto a printer</span></h2>
@@ -85,7 +86,17 @@ const ACTIVE=['starting','printing'];
 const fmtDate=s=>s?new Date(s).toLocaleString():'—';
 
 async function loadAll(){
-  [printers,files,jobs]=await Promise.all([api('/api/printers'),api('/api/files'),api('/api/jobs')]);
+  // A failed refresh used to reject silently, leaving the whole page (and the
+  // add-dialog's file list) frozen and empty with no visible reason.
+  const err=document.getElementById('load-error');
+  try{
+    [printers,files,jobs]=await Promise.all([api('/api/printers'),api('/api/files'),api('/api/jobs')]);
+  }catch(e){
+    err.textContent=`Could not load queues: ${e.message}. Retrying…`;
+    err.style.display='block';
+    return;
+  }
+  err.style.display='none';
   render();
 }
 

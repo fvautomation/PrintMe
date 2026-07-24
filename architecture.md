@@ -176,6 +176,37 @@ core/
 
 ---
 
+## Print Queue Model
+
+There is **one** queue table (`jobs`) and **no** separate general-queue entity.
+A job's `printer_id` decides which queue it is in:
+
+| `printer_id` | Meaning |
+| --- | --- |
+| set | that printer's queue, ordered by `position` |
+| `NULL` | the **general queue** (backlog) — not yet assigned to any printer |
+
+Everything lives in the `jobs/` feature package:
+
+- `jobs/service.py` — the logic. `backlog()` selects `printer_id IS NULL AND
+  status='queued'`; `queue_for_printer()` is the same query for one printer;
+  `_next_position()` numbers within whichever of the two the job belongs to;
+  `assign_to_printer()` moves a backlog job onto a printer (appending to its
+  queue); `create_jobs()` accepts `printer_id=None` to queue into the backlog.
+- `jobs/router.py` — `GET /api/jobs/backlog`, `POST /api/jobs`
+  (`printer_id` omitted ⇒ backlog), `POST /api/jobs/{id}/assign`.
+- `templates/jobs.html` — the "General queue" section with the per-row
+  *Assign to…* control, rendered from the same `/api/jobs` payload as the
+  per-printer queues.
+
+Three paths put work into the backlog, all funnelling through
+`jobs.service.create_jobs`: the jobs-page add dialog, the files page's
+"Queue on… → General queue", and an approved part request
+(`queue_requests/service.py`). `start_job()` refuses an unassigned job — a job
+must be pulled onto a printer before it can print.
+
+---
+
 ## Database
 
 - SQLite file on disk (`sqlite:///./storage/app.db`).

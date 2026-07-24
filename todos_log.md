@@ -110,6 +110,61 @@ Two correctness bugs, both **P1, effort S. DONE.**
 
 ---
 
+## Triaged 2026-07-24 (batch 4 — #19–#21)
+
+Intake numbering note: these came in as 17/18/19 because the `next:` counter in
+`todos.md` was never bumped after batch 3, so they collided with the already-triaged
+#17/#18. Renumbered to **#19/#20/#21**; counter set to 22.
+
+All three are fallout from batch 2/3 landing — both bugs became *reachable* only
+once the new features started producing data. **P1, effort S. DONE.**
+
+- **#19 — dashboard not showing my printer.** Not a printer/MQTT problem at all:
+  `GET /api/stats/summary` was returning **500**, and `dashboard.html` fetched
+  summary + printers in a single `Promise.all`, so one rejection aborted `load()`
+  before the printer grid was ever rendered — blank tiles *and* no cards.
+  Root cause in `stats/service.py::part_stats`: `func.max(func.iif(..., Job.ended_at,
+  None))` erases the column's `DateTime` type, so SQLAlchemy applies no result
+  processor and SQLite returns the raw string `"2026-07-24 07:11:51.124377"` →
+  `.isoformat()` → `AttributeError`. Only triggered once a job reached SUCCESS with
+  a `part_id`, i.e. **exactly after the #18 monitor fix started completing jobs.**
+  **Fix:** added `_iso()`, which re-parses a string timestamp via
+  `datetime.fromisoformat` so the API always emits real ISO-8601 (the old code
+  would have emitted a space-separated non-ISO string even on the happy path).
+  Also guarded `db.get(PrintFile, j.file_id)` against a NULL `file_id` in
+  `printer_stats` (killed a recurring `SAWarning`). Hardened the dashboard: tiles
+  and printer grid now load independently via `Promise.allSettled`, and a stats
+  failure degrades to a "Stats unavailable" tile instead of blanking the page.
+  Tests: `tests/test_stats.py`.
+- **#20 — where is the general queue managed?** Question, not a bug. Answer:
+  there is no separate general-queue entity — one `jobs` table, and
+  `printer_id IS NULL` *is* the general queue. Logic in `jobs/service.py`
+  (`backlog`, `_next_position`, `assign_to_printer`, `create_jobs(printer_id=None)`),
+  endpoints in `jobs/router.py`, UI in the "General queue" section of
+  `templates/jobs.html`. Three feeders (jobs dialog, files "Queue on…", approved
+  part request) all funnel through `jobs.service.create_jobs`. **Documented** in a
+  new "Print Queue Model" section in `architecture.md` so this stops being tribal
+  knowledge.
+- **#21 — can't add a job to the queue anymore.** `GET /api/jobs` was returning
+  **500** whenever *any* backlog job existed: `api_list` primed a per-printer
+  status cache with `manager.status(j.printer_id)` for every job, and for an
+  unassigned job that meant `manager.status(None)` → `PrinterStatus(printer_id=None)`
+  → pydantic `ValidationError`. So the first general-queue job (the #13 feature)
+  permanently bricked the jobs page: `loadAll()` rejected silently, `files` stayed
+  empty, and the add-dialog's `required` file `<select>` had no options, so
+  "Queue it" did nothing. **Fix:** `manager.status()` now takes `int | None` and
+  returns `None` for "no printer" (distinct from a known-but-offline printer);
+  `_enrich` no longer looks up a NULL `file_id`; and `jobs.html` surfaces a load
+  failure as a visible banner instead of freezing silently.
+  Tests: `tests/test_jobs_api.py`.
+
+Verified end-to-end against the running container (rebuilt): all of
+`/api/jobs`, `/api/jobs/backlog`, `/api/stats/summary`, `/api/stats/parts`,
+`/api/printers` return 200, and a general-queue add → list → delete round trip
+works. 66 tests pass.
+
+---
+
 ## Suggested order
 
 1. #9 (mobile responsive — after per-page CSS settles)

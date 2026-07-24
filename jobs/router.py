@@ -22,7 +22,7 @@ _UNSET = object()
 def _enrich(db: Session, job: Job, status=_UNSET) -> JobRead:
     out = JobRead.model_validate(job)
     printer = db.get(Printer, job.printer_id) if job.printer_id else None
-    pf = db.get(PrintFile, job.file_id)
+    pf = db.get(PrintFile, job.file_id) if job.file_id else None
     out.printer_name = printer.name if printer else None
     out.file_name = pf.original_filename if pf else None
     if job.part_id:
@@ -48,9 +48,11 @@ def jobs_page(request: Request):
 def api_list(printer_id: int | None = None, status: str | None = None,
              db: Session = Depends(get_db)):
     jobs = service.list_jobs(db, printer_id, status)
-    status_cache: dict[int, object] = {}
+    status_cache: dict[int | None, object] = {}
 
-    def _status_for(pid: int):
+    def _status_for(pid: int | None):
+        # pid may be None for backlog jobs (#13); manager.status() maps that to
+        # None rather than a bogus "offline printer 0".
         if pid not in status_cache:
             status_cache[pid] = manager.status(pid)
         return status_cache[pid]

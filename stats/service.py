@@ -8,6 +8,8 @@ per successful print (one plate run = one job).
 """
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -36,7 +38,10 @@ def printer_stats(db: Session) -> list[dict]:
         est_time_s = 0
         actual_time_s = 0
         for j in succ:
-            pf = db.get(PrintFile, j.file_id)
+            # file_id is NULL once the source file is deleted (#17) — the job's
+            # own part/quantity/time still count, only the file-derived
+            # filament/estimate drop out.
+            pf = db.get(PrintFile, j.file_id) if j.file_id else None
             if pf:
                 filament_g += pf.total_weight_g or 0.0
                 est_time_s += pf.total_time_s or 0
@@ -55,6 +60,24 @@ def printer_stats(db: Session) -> list[dict]:
             "print_hours": round((actual_time_s or est_time_s) / 3600, 1),
         })
     return out
+
+
+def _iso(value) -> str | None:
+    """ISO-format a timestamp that came back from an aggregate expression.
+
+    `max(iif(...))` erases the column's DateTime type, so SQLAlchemy applies no
+    result processor and SQLite hands back its raw stored form
+    ("2026-07-24 14:30:05.000000"). Re-parse it so the API always emits real
+    ISO-8601 like every other timestamp field.
+    """
+    if not value:
+        return None
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return value          # unexpected format — pass through untouched
+    return value.isoformat()
 
 
 def part_stats(db: Session) -> list[dict]:
@@ -80,7 +103,7 @@ def part_stats(db: Session) -> list[dict]:
             "produced": int(r[1]) if r and r[1] else 0,
             "successful_prints": int(r[2]) if r and r[2] else 0,
             "failed_prints": int(r[3]) if r and r[3] else 0,
-            "last_printed": (r[4].isoformat() if r and r[4] else None),
+            "last_printed": _iso(r[4]) if r else None,
         })
     out.sort(key=lambda d: d["produced"], reverse=True)
     return out

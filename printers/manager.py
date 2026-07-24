@@ -76,7 +76,11 @@ class PrinterManager:
                 logger.info("printer %s: persisted serial %s", printer_id, serial)
 
     # --- queries -----------------------------------------------------------
-    def status(self, printer_id: int) -> PrinterStatus | None:
+    def status(self, printer_id: int | None) -> PrinterStatus | None:
+        # None = no printer (an unassigned backlog job, #13) -> no status at all,
+        # which is distinct from a known printer that happens to be offline.
+        if printer_id is None:
+            return None
         client = self._clients.get(printer_id)
         if client is None:
             return PrinterStatus(printer_id=printer_id, online=False)
