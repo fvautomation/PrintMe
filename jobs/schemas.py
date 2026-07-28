@@ -27,6 +27,10 @@ class JobRead(BaseModel):
     remote_name: str
     status: str
     position: int
+    # 'queue' (PrintMe started it) or 'external' (adopted from telemetry, #22).
+    source: str
+    # Per-job filament override in grams; None => derived from the file.
+    filament_g: float | None
     error_code: str | None
     note: str | None
     created_at: datetime
@@ -36,6 +40,11 @@ class JobRead(BaseModel):
     printer_name: str | None = None
     file_name: str | None = None
     part_name: str | None = None
+    # Grams actually credited to stats for this job (override, else the file's
+    # parsed weight). None when nothing is known — the log row needs filling in.
+    filament_used_g: float | None = None
+    # Wall-clock seconds the print ran, once it has finished.
+    duration_s: int | None = None
     # Filaments this queued job needs that aren't loaded in any AMS tray.
     # None = not checked (not queued, offline, or no AMS state); [] = all good.
     ams_missing: list[str] | None = None
@@ -49,3 +58,15 @@ class ReorderRequest(BaseModel):
 class AssignRequest(BaseModel):
     # Pull a backlog job into this printer's queue (#13).
     printer_id: int
+
+
+class JobLogUpdate(BaseModel):
+    """Log-book edits to a recorded print (#22).
+
+    Bambu's LAN protocol never reports grams consumed, so an external print
+    that matched no library file has no weight until it's entered by hand.
+    `clear_filament` drops the override and goes back to the file's figure.
+    """
+    filament_g: float | None = None
+    note: str | None = None
+    clear_filament: bool = False

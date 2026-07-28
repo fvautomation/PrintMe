@@ -207,6 +207,58 @@ must be pulled onto a printer before it can print.
 
 ---
 
+## Print Log Book (one table for every print)
+
+The `jobs` table is the durable record of everything the machines printed, not
+just what PrintMe launched. A **`source`** column distinguishes the two ways a
+row is born:
+
+| `source` | Created by | When |
+| --- | --- | --- |
+| `queue` | `jobs.service.start_job` | user starts a queued job |
+| `external` | `jobs.service.record_external_start`, called by the JobMonitor | printer is seen running a print PrintMe didn't start |
+
+Externally-started prints (Bambu Studio, Bambu Handy, the touchscreen, or a
+print already running when the app booted) are **adopted** rather than tracked
+separately: `JobMonitor._adopt_external()` opens a row already in `PRINTING`
+with `seen_running=True`, and from that point the normal completion detection
+closes it out. The payoff is that stats, history and the UI keep aggregating
+over exactly one table — there is no parallel bookkeeping to keep in sync.
+
+Three things make adoption safe:
+
+1. **No double-logging during cooldown.** A job is concluded at 100% *while
+   gcode_state is still RUNNING*, so a naive sweep would immediately re-adopt
+   the print it just closed. The monitor keeps `_cooling: {printer_id ->
+   subtask_name}` and refuses to adopt while the printer still reports the task
+   it just finished. Keying on the task name (not a plain flag) means a
+   genuinely different print started right afterwards is still picked up. A
+   secondary guard skips adoption at `progress_pct >= 100`, covering the case
+   where `_cooling` was lost to a restart mid-cooldown.
+2. **Identifying what was printed.** `match_file_by_name()` matches the
+   printer-reported `subtask_name` against verified `PrintFile`s (extension and
+   case insensitive, newest upload first, compared on the first 60 characters
+   because the printer truncates). A match inherits the file's part, quantity,
+   filament weight and time estimate; no match logs the print with
+   `quantity=0` and `part_id=NULL`, so it counts machine time but never inflates
+   parts-produced with unknown objects.
+3. **Honest timings.** A print adopted part-way through would otherwise be
+   logged as lasting only as long as we watched it. `estimate_started_at()`
+   back-dates `started_at` from percent-complete and minutes-remaining
+   (`elapsed = remaining × pct / (100 − pct)`), falling back to "now" when
+   there's nothing usable to extrapolate from.
+
+Filament follows one rule everywhere, `jobs.models.effective_filament_g()`: a
+per-job `filament_g` override wins, else the linked file's parsed 3mf weight,
+else unknown. The override exists because Bambu's LAN MQTT never reports grams
+consumed — an unmatched external print has no weight until someone enters it
+via `PATCH /api/jobs/{id}`. Stats and the API read through the same helper so
+the history row and the totals cannot disagree.
+
+Adoption is switched by `TRACK_EXTERNAL_PRINTS` (default on).
+
+---
+
 ## Database
 
 - SQLite file on disk (`sqlite:///./storage/app.db`).

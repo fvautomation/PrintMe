@@ -5,6 +5,12 @@ stay correct if jobs are edited/deleted.
 Counting rule (per the product decision): each SUCCESSFUL job credits its
 `quantity` (objects on the plate) to its part; filament/time are counted once
 per successful print (one plate run = one job).
+
+Externally-started prints (#22) are ordinary job rows with `source='external'`,
+so they fall into these aggregates automatically. One asymmetry is deliberate:
+an external print that matched no library file is stored with `quantity=0` and
+`part_id=NULL`, so it contributes machine time (and any hand-entered filament)
+without inflating parts-produced with prints of unknown objects.
 """
 from __future__ import annotations
 
@@ -14,7 +20,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from files.models import Part, PrintFile
-from jobs.models import CANCELLED, FAILED, SUCCESS, Job
+from jobs.models import (
+    CANCELLED,
+    FAILED,
+    SOURCE_EXTERNAL,
+    SUCCESS,
+    Job,
+    effective_filament_g,
+)
 from printers.models import Printer
 
 
@@ -38,12 +51,13 @@ def printer_stats(db: Session) -> list[dict]:
         est_time_s = 0
         actual_time_s = 0
         for j in succ:
-            # file_id is NULL once the source file is deleted (#17) — the job's
-            # own part/quantity/time still count, only the file-derived
-            # filament/estimate drop out.
+            # file_id is NULL once the source file is deleted (#17), or when an
+            # external print matched no library file (#22) — the job's own
+            # part/quantity/time still count, only the file-derived estimate
+            # drops out. A hand-entered filament_g still counts either way.
             pf = db.get(PrintFile, j.file_id) if j.file_id else None
+            filament_g += effective_filament_g(j, pf)
             if pf:
-                filament_g += pf.total_weight_g or 0.0
                 est_time_s += pf.total_time_s or 0
             actual_time_s += _duration_s(j)
         out.append({
@@ -54,6 +68,8 @@ def printer_stats(db: Session) -> list[dict]:
             "success": len(succ),
             "failed": failed,
             "cancelled": cancelled,
+            # Prints started outside PrintMe that we adopted from telemetry.
+            "external": sum(1 for j in jobs if j.source == SOURCE_EXTERNAL),
             "success_rate": round(100 * len(succ) / finished, 1) if finished else None,
             "parts_produced": sum(j.quantity for j in succ),
             "filament_g": round(filament_g, 1),
@@ -119,6 +135,7 @@ def summary(db: Session) -> dict:
         "total_success": sum(p["success"] for p in printers),
         "total_failed": sum(p["failed"] for p in printers),
         "total_parts_produced": sum(p["parts_produced"] for p in printers),
+        "total_external": sum(p["external"] for p in printers),
         "total_filament_g": round(sum(p["filament_g"] for p in printers), 1),
         "total_print_hours": round(sum(p["print_hours"] for p in printers), 1),
         "unique_parts": len(parts),

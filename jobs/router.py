@@ -8,8 +8,14 @@ from core.database import get_db
 from core.templates import templates
 from files.models import Part, PrintFile
 from jobs import service
-from jobs.models import QUEUED, Job
-from jobs.schemas import AssignRequest, JobCreate, JobRead, ReorderRequest
+from jobs.models import QUEUED, Job, effective_filament_g
+from jobs.schemas import (
+    AssignRequest,
+    JobCreate,
+    JobLogUpdate,
+    JobRead,
+    ReorderRequest,
+)
 from jobs.service import AmsMappingError, JobError
 from printers.manager import manager
 from printers.models import Printer
@@ -28,6 +34,12 @@ def _enrich(db: Session, job: Job, status=_UNSET) -> JobRead:
     if job.part_id:
         part = db.get(Part, job.part_id)
         out.part_name = part.name if part else None
+    # Log-book figures (#22): same filament rule stats uses, so the history row
+    # and the totals can never disagree. None = unknown, not "zero grams".
+    grams = effective_filament_g(job, pf)
+    out.filament_used_g = round(grams, 1) if grams else None
+    if job.started_at and job.ended_at:
+        out.duration_s = max(0, int((job.ended_at - job.started_at).total_seconds()))
     # Passive AMS preflight for queued AMS jobs assigned to a printer. `status`
     # may be supplied by the caller (cached per printer for list views).
     if job.status == QUEUED and job.use_ams and job.printer_id is not None:
@@ -85,6 +97,21 @@ def api_assign(job_id: int, req: AssignRequest, db: Session = Depends(get_db)):
         job = service.assign_to_printer(db, job, req.printer_id)
     except JobError as exc:
         raise HTTPException(409, str(exc))
+    return _enrich(db, job)
+
+
+@router.patch("/api/jobs/{job_id}", response_model=JobRead)
+def api_update_log(job_id: int, req: JobLogUpdate, db: Session = Depends(get_db)):
+    """Edit a print's log-book fields — filament grams and note (#22)."""
+    job = service.get(db, job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    try:
+        job = service.update_log(db, job, filament_g=req.filament_g,
+                                 note=req.note,
+                                 clear_filament=req.clear_filament)
+    except JobError as exc:
+        raise HTTPException(400, str(exc))
     return _enrich(db, job)
 
 

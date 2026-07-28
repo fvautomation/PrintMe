@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlalchemy import (
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -26,6 +27,15 @@ CANCELLED = "cancelled"
 
 ACTIVE_STATES = (STARTING, PRINTING)
 TERMINAL_STATES = (SUCCESS, FAILED, CANCELLED)
+
+# How the print got started (#22).
+#   queue    — PrintMe uploaded + started it from a queue (start_job).
+#   external — someone started it on the printer itself / Bambu Studio / Handy,
+#              and the JobMonitor adopted it from telemetry so the log book and
+#              stats still see it. Never has a queue position and is created
+#              already in PRINTING.
+SOURCE_QUEUE = "queue"
+SOURCE_EXTERNAL = "external"
 
 
 class Job(Base):
@@ -51,7 +61,15 @@ class Job(Base):
     plate: Mapped[int] = mapped_column(Integer, default=1)
     quantity: Mapped[int] = mapped_column(Integer, default=1)  # credited on success
     use_ams: Mapped[bool] = mapped_column(Boolean, default=True)
+    # For a queue job: the filename uploaded to the printer. For an adopted
+    # external print: the printer's reported subtask_name (#22).
     remote_name: Mapped[str] = mapped_column(String(255))
+    source: Mapped[str] = mapped_column(String(16), default=SOURCE_QUEUE,
+                                        server_default=SOURCE_QUEUE, index=True)
+    # Filament override in grams. NULL => derive from the linked file's parsed
+    # 3mf metadata (the normal case). Set by hand for external prints we could
+    # not match to a library file — Bambu's LAN MQTT never reports grams used.
+    filament_g: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     status: Mapped[str] = mapped_column(String(20), default=QUEUED, index=True)
     position: Mapped[int] = mapped_column(Integer, default=0)  # queue order
@@ -62,3 +80,18 @@ class Job(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+def effective_filament_g(job: Job, print_file) -> float:
+    """Grams of filament to credit this job.
+
+    One rule, used by both stats and the API so they can never disagree: an
+    explicit per-job override wins, otherwise fall back to the linked file's
+    parsed 3mf weight, otherwise nothing is known (0.0). `print_file` may be
+    None — the file was deleted (#17), or an external print matched nothing.
+    """
+    if job.filament_g is not None:
+        return job.filament_g
+    if print_file is not None:
+        return print_file.total_weight_g or 0.0
+    return 0.0

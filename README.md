@@ -53,8 +53,17 @@ Migrations run automatically on boot; the default admin is seeded on first start
 3. **Jobs** — add a file to a printer's queue, reorder freely, and **explicitly
    Start** (nothing auto-starts). On `FINISH` the job is logged success and the
    plate's object count is credited to the part; on `FAILED` the error is logged.
-4. **Stats** / **Dashboard** — per-printer stats, fleet overview, and total parts
-   produced per unique part.
+4. **Log book** (bottom of the Jobs page) — every print the machines run, not
+   just PrintMe's own. A print started from Bambu Studio, Bambu Handy or the
+   printer's touchscreen is adopted from telemetry and logged too, tagged
+   `external`, with its print time measured and its filament/part filled in
+   automatically when the print matches a file in your library. Bambu's LAN
+   protocol never reports grams consumed, so for prints that match nothing you
+   can click the filament figure and type it in. Turn the whole thing off with
+   `TRACK_EXTERNAL_PRINTS=false`.
+5. **Stats** / **Dashboard** — per-printer stats, fleet overview, and total parts
+   produced per unique part. External prints count toward machine time and
+   filament; they only add to parts produced when they matched a library file.
 
 ## Camera (go2rtc)
 
@@ -79,7 +88,7 @@ core/              config, database, logging, templates
 auth/              session-cookie login, admin seed
 printers/          PrinterManager (MQTT daemon threads), FTPS client, CRUD, telemetry
 files/             .3mf parse/verify, Part + PrintFile, upload/transfer
-jobs/              queue + lifecycle, JobMonitor (success/fail detection)
+jobs/              queue + lifecycle, JobMonitor (success/fail + external-print logging)
 camera/            go2rtc subprocess manager + snapshot proxy
 stats/             aggregation over the jobs table
 docs/              bambu-lan-protocol.md (H2D-verified MQTT/FTP/RTSP reference)

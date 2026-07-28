@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import NamedTuple
 
 from sqlalchemy import func, select
@@ -23,6 +23,7 @@ from jobs.models import (
     FAILED,
     PRINTING,
     QUEUED,
+    SOURCE_EXTERNAL,
     STARTING,
     SUCCESS,
     Job,
@@ -418,6 +419,136 @@ def cancel_job(db: Session, job: Job) -> Job:
             client.stop_print()
     job.status = CANCELLED
     job.ended_at = datetime.now()
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+# --- externally-started prints (#22) ---
+# Prints launched from Bambu Studio, Bambu Handy or the printer's touchscreen
+# never pass through start_job, so nothing recorded them. The JobMonitor adopts
+# them from telemetry and calls record_external_start, which writes the same
+# kind of Job row a queue print produces — so the history table and every stats
+# aggregate keep working off one table with no parallel bookkeeping.
+
+# Extensions stripped when matching a printer-reported subtask_name against the
+# file library. Bambu reports the task name, which may or may not carry them.
+_PRINT_SUFFIXES = (".gcode.3mf", ".3mf", ".gcode")
+# subtask_name is capped by the printer (and by start_job, which sends
+# original_filename[:60]), so long filenames only ever match on their prefix.
+_SUBTASK_MAX = 60
+
+
+def _norm_print_name(name: str | None) -> str:
+    """Normalize a print/file name for fuzzy matching: no extension, no case."""
+    n = (name or "").strip().lower()
+    for suffix in _PRINT_SUFFIXES:
+        if n.endswith(suffix):
+            n = n[: -len(suffix)]
+            break
+    return n.strip()
+
+
+def match_file_by_name(db: Session, subtask_name: str | None) -> PrintFile | None:
+    """Find the library file an externally-started print most likely came from.
+
+    Matching is by normalized filename against verified files, newest upload
+    first (a re-uploaded revision should win). Compared on the truncated form
+    too, because the printer only reports the first ~60 characters. Returns None
+    when nothing matches — the print is still logged, just without a part,
+    filament figure or time estimate.
+    """
+    target = _norm_print_name(subtask_name)
+    if not target:
+        return None
+    candidates = db.scalars(
+        select(PrintFile).where(PrintFile.verified.is_(True))
+        .order_by(PrintFile.uploaded_at.desc())
+    )
+    for pf in candidates:
+        name = _norm_print_name(pf.original_filename)
+        if name == target or name[:_SUBTASK_MAX] == target[:_SUBTASK_MAX]:
+            return pf
+    return None
+
+
+def estimate_started_at(now: datetime, progress_pct: int | None,
+                        remaining_min: int | None) -> datetime:
+    """Back-date the start of a print we joined part-way through.
+
+    We may adopt an external print at any point — it was already running when
+    PrintMe (re)started, or it began between two 3s sweeps. Timing it from the
+    moment we noticed would log a 5-hour print as 5 minutes, which makes the
+    log book's print-time column worthless. Bambu reports percent complete and
+    minutes remaining, so assume linear progress:
+
+        elapsed = remaining * pct / (100 - pct)
+
+    Falls back to `now` when there's nothing to extrapolate from (pct at 0 or
+    100, no remaining estimate) or when the result is implausibly large.
+    """
+    if not progress_pct or progress_pct <= 0 or progress_pct >= 100:
+        return now
+    if remaining_min is None or remaining_min <= 0:
+        return now
+    elapsed_min = remaining_min * progress_pct / (100 - progress_pct)
+    if elapsed_min <= 0 or elapsed_min > 60 * 24 * 7:   # >1 week: bad telemetry
+        return now
+    return now - timedelta(minutes=elapsed_min)
+
+
+def record_external_start(db: Session, printer_id: int, status) -> Job:
+    """Open a log entry for a print someone started outside PrintMe.
+
+    Created already in PRINTING with seen_running=True (we only adopt a print
+    the printer says is actually running), so the JobMonitor's normal
+    success/failure detection closes it out exactly like a queue job.
+    """
+    pf = match_file_by_name(db, status.subtask_name)
+    started = estimate_started_at(datetime.now(), status.progress_pct,
+                                  status.remaining_min)
+    job = Job(
+        printer_id=printer_id,
+        file_id=pf.id if pf else None,
+        part_id=pf.part_id if pf else None,
+        plate=1,
+        # An unmatched print is of an unknown thing, so it credits no parts —
+        # it still counts toward the printer's time and filament totals.
+        quantity=pf.quantity_per_print if pf else 0,
+        use_ams=True,
+        remote_name=(status.subtask_name or "Unknown print")[:255],
+        source=SOURCE_EXTERNAL,
+        status=PRINTING,
+        position=0,
+        seen_running=True,
+        started_at=started,
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    logger.info("printer %s: adopted external print '%s' as job %s (file %s)",
+                printer_id, job.remote_name, job.id,
+                pf.original_filename if pf else "unmatched")
+    return job
+
+
+def update_log(db: Session, job: Job, filament_g: float | None = None,
+               note: str | None = None, clear_filament: bool = False) -> Job:
+    """Edit the log-book fields of a job (#22).
+
+    Filament is the reason this exists: Bambu's LAN protocol never reports
+    grams consumed, so an external print that matched no library file has no
+    weight until someone types it in. `clear_filament` reverts to deriving the
+    weight from the linked file.
+    """
+    if clear_filament:
+        job.filament_g = None
+    elif filament_g is not None:
+        if filament_g < 0 or filament_g > 100_000:
+            raise JobError("Filament must be between 0 and 100000 g")
+        job.filament_g = filament_g
+    if note is not None:
+        job.note = note.strip() or None
     db.commit()
     db.refresh(job)
     return job

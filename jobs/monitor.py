@@ -14,6 +14,12 @@ and flips FINISH->IDLE quickly, so a 3s poll can miss the transient FINISH —
 progress holds at 100 through the finish/cooldown window and is the reliable
 signal that keeps a completed print from being left stuck in PRINTING (#18).
 
+The same sweep also **adopts externally-started prints** (#22): a printer that
+is running a print PrintMe never started (Bambu Studio, Handy, the touchscreen,
+or a print already underway when the app booted) gets a job row opened for it,
+so the log book and every stats aggregate stay complete. From that point the
+print is tracked exactly like a queued one.
+
 Offline printers are left alone (no false failures); the job resumes tracking
 when telemetry returns.
 """
@@ -23,10 +29,14 @@ import logging
 import threading
 from datetime import datetime, timedelta
 
+from sqlalchemy import select
+
+from core.config import settings
 from core.database import SessionLocal
 from jobs import service
-from jobs.models import PRINTING
+from jobs.models import PRINTING, TERMINAL_STATES
 from printers.manager import manager
+from printers.models import Printer
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +51,13 @@ class JobMonitor:
     def __init__(self) -> None:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        # printer_id -> subtask_name of the print we just concluded on it.
+        # A job is often concluded at 100% *while gcode_state is still RUNNING*
+        # (the cooldown window), so without this the very next sweep would
+        # re-adopt the same physical print as a bogus "external" job. Keyed by
+        # subtask_name rather than a plain flag so that a genuinely different
+        # print started right afterwards is still picked up immediately.
+        self._cooling: dict[int, str | None] = {}
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -114,6 +131,46 @@ class JobMonitor:
                         service.mark_failed(db, job, code)
                         logger.warning("job %s: never started (printer %s, error %s) "
                                        "— marked failed", job.id, gs, code)
+
+                if job.status in TERMINAL_STATES and job.printer_id is not None:
+                    # Block re-adopting this same print during its cooldown.
+                    self._cooling[job.printer_id] = status.subtask_name
+
+            if settings.track_external_prints:
+                self._adopt_external(db)
+
+    # --- externally-started prints (#22) ------------------------------------
+    def _adopt_external(self, db) -> None:
+        """Open a log entry for any printer running a print we didn't start."""
+        # Materialized: record_external_start commits inside the loop, which
+        # would otherwise expire the rows mid-iteration.
+        printer_ids = list(db.scalars(
+            select(Printer.id).where(Printer.enabled.is_(True))))
+        for printer_id in printer_ids:
+            status = manager.status(printer_id)
+            if status is None or not status.online:
+                continue
+            gs = (status.gcode_state or "").upper()
+
+            if gs not in _RUNNING_STATES:
+                # Idle/finished/failed — the printer has settled, so a print
+                # started after this point is genuinely a new one.
+                self._cooling.pop(printer_id, None)
+                continue
+            if printer_id in self._cooling:
+                if self._cooling[printer_id] == status.subtask_name:
+                    continue        # still the print we just closed out
+                self._cooling.pop(printer_id)   # a different print is running
+            # A print sitting at 100% is finishing, not starting. Second line of
+            # defence for the cooldown window when `_cooling` was lost to a
+            # restart: adopting there would duplicate a job we already closed.
+            pct = status.progress_pct
+            if pct is not None and pct >= 100:
+                continue
+            if service.active_job_for_printer(db, printer_id):
+                continue  # PrintMe started this one; already being tracked
+
+            service.record_external_start(db, printer_id, status)
 
 
 monitor = JobMonitor()

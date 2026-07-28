@@ -165,6 +165,46 @@ works. 66 tests pass.
 
 ---
 
+## Triaged 2026-07-27
+
+- **#22 — log prints started from Bambu Studio / Handy / the touchscreen.** The
+  jobs table only ever held prints PrintMe itself launched, so anything started
+  outside the app was invisible to the history and to every stat — the "log
+  book" had holes in it exactly where casual one-off prints happen. The
+  telemetry was already there (`gcode_state`, `subtask_name`, `mc_percent`),
+  nothing was writing it down. **Effort: M. DONE.**
+  - **One table, not two.** `jobs.source` = `queue` | `external` (migration
+    `a7e2c4b91d38`, existing rows backfill to `queue`). `JobMonitor._adopt_external()`
+    opens a PRINTING row for any enabled printer running a print with no active
+    job; normal completion detection then closes it out. Stats/history needed no
+    parallel aggregation.
+  - **Duplicate-adoption was the real trap.** Jobs are concluded at 100% *while
+    still RUNNING* (#18's cooldown fix), so the next sweep would re-adopt the
+    print it just finished — as would our own queue jobs. Guarded by
+    `_cooling: {printer_id -> subtask_name}` plus a `progress_pct >= 100` skip
+    for the restart-mid-cooldown case. Both are covered by tests.
+  - **Attribution.** `match_file_by_name()` matches `subtask_name` to a verified
+    library file (case/extension insensitive, 60-char truncation) and inherits
+    its part, quantity, weight and estimate. No match → `quantity=0`,
+    `part_id=NULL`: counts machine time, never inflates parts produced.
+  - **Filament.** Bambu's LAN protocol never reports grams used, so
+    `jobs.filament_g` is a nullable hand-entered override, resolved everywhere
+    through `effective_filament_g()` (override → file weight → unknown).
+    `PATCH /api/jobs/{id}` + click-to-edit on the log row.
+  - **Timing.** `estimate_started_at()` back-dates a print adopted mid-flight
+    from pct + minutes-remaining, so joining at 50% doesn't log a 3-hour print
+    as 4 minutes.
+  - UI: Jobs page "Log book" with source/filament/time columns and an
+    external-only filter; stats gain an external count per printer + fleet tile.
+    Toggle: `TRACK_EXTERNAL_PRINTS` (default on).
+  - Tests: `tests/test_external_prints.py` (23 cases). 89 pass. Migration
+    up/down verified against a scratch DB; API + page verified end-to-end.
+  - **Known gap:** grams for an unmatched print are manual — the AMS `remain`
+    percentage is too coarse (1% ≈ 10 g) and RFID-only to derive it. Revisit only
+    if hand-entry proves annoying.
+
+---
+
 ## Suggested order
 
 1. #9 (mobile responsive — after per-page CSS settles)

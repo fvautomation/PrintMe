@@ -14,10 +14,18 @@
 
 <div id="queues"></div>
 
-<h2 style="margin-top:28px">History</h2>
+<div class="page-head" style="margin-top:28px;margin-bottom:6px">
+  <h2 style="margin:0">Log book</h2>
+  <label class="chk muted" style="font-size:13px"><input type="checkbox" id="only-external"> external prints only</label>
+</div>
+<p class="muted" style="margin-top:0;font-size:13px">
+  Every print on these machines — queued here, or started from Bambu Studio, Handy
+  or the printer itself. Click a filament figure to record it by hand.
+</p>
 <div class="tbl-wrap">
 <table class="tbl">
-  <thead><tr><th>When</th><th>Printer</th><th>Part / File</th><th>Qty</th><th>Status</th><th>Detail</th></tr></thead>
+  <thead><tr><th>When</th><th>Printer</th><th>Part / File</th><th>Source</th><th>Qty</th>
+             <th>Filament</th><th>Time</th><th>Status</th><th>Detail</th></tr></thead>
   <tbody id="history-body"></tbody>
 </table>
 </div>
@@ -67,6 +75,11 @@
 .badge.failed{background:rgba(239,68,68,.12);color:#fca5a5;border-color:var(--danger)}
 .badge.cancelled{background:var(--panel-2);color:var(--muted)}
 .badge.printing,.badge.starting{background:rgba(59,130,246,.15);color:#93c5fd;border-color:#3b82f6}
+.badge.external{background:rgba(168,85,247,.15);color:#d8b4fe;border-color:#a855f7}
+.badge.queued{background:var(--panel-2);color:var(--muted)}
+.btn.sm.fil{background:transparent;color:var(--text);border:1px dashed var(--border);font-weight:400}
+.btn.sm.fil:hover{border-style:solid;border-color:var(--accent)}
+.btn.sm.fil.edited{border-style:solid;color:#fde047;border-color:#eab308}
 .ams-warn{margin-left:8px;font-size:11px;padding:1px 7px;border-radius:999px;white-space:nowrap;cursor:help;background:rgba(234,179,8,.15);color:#fde047;border:1px solid #eab308}
 dialog{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:12px;padding:24px;width:380px}
 dialog::backdrop{background:#000a}
@@ -121,7 +134,8 @@ function render(){
       const pct=s.progress_pct??0;
       const ad=document.createElement('div'); ad.className='active';
       ad.innerHTML=`<span class="badge ${active.status}">${active.status}</span>
-        <span>${active.part_name||active.file_name}</span>
+        ${active.source==='external'?'<span class="badge external" title="Started outside PrintMe — being logged automatically">external</span>':''}
+        <span>${jobLabel(active)}</span>
         <div class="progress-bar"><i style="width:${pct}%"></i></div>
         <span class="muted">${pct}% · ${s.remaining_min??0}m</span>
         <button class="btn sm danger cancel" data-id="${active.id}">Cancel</button>`;
@@ -149,19 +163,63 @@ function render(){
     el.querySelectorAll('.up').forEach(b=>b.onclick=()=>move(p.id,queue,+b.dataset.id,-1));
     el.querySelectorAll('.down').forEach(b=>b.onclick=()=>move(p.id,queue,+b.dataset.id,1));
   }
-  // History
+  renderHistory();
+}
+
+// Log book — every finished print, ours and the ones started on the printer.
+function renderHistory(){
   const hb=document.getElementById('history-body'); hb.innerHTML='';
+  const onlyExt=document.getElementById('only-external').checked;
   const done=jobs.filter(j=>['success','failed','cancelled'].includes(j.status))
+                 .filter(j=>!onlyExt||j.source==='external')
                  .sort((a,b)=>new Date(b.ended_at||b.created_at)-new Date(a.ended_at||a.created_at));
-  if(!done.length) hb.innerHTML='<tr><td colspan="6" class="muted">No completed jobs yet.</td></tr>';
+  if(!done.length){
+    hb.innerHTML=`<tr><td colspan="9" class="muted">${onlyExt?'No externally-started prints logged yet.':'No completed jobs yet.'}</td></tr>`;
+    return;
+  }
   for(const j of done){
+    const ext=j.source==='external';
     hb.insertAdjacentHTML('beforeend',`<tr>
       <td>${fmtDate(j.ended_at)}</td><td>${j.printer_name||j.printer_id}</td>
-      <td>${j.part_name?j.part_name+' — ':''}${j.file_name||''}</td><td>${j.quantity}</td>
+      <td>${jobLabel(j)}</td>
+      <td><span class="badge ${ext?'external':'queued'}" title="${ext?'Started on the printer / in Bambu Studio, logged automatically':'Queued and started in PrintMe'}">${ext?'external':'queue'}</span></td>
+      <td>${j.quantity||'—'}</td>
+      <td><button class="btn sm ghost fil ${j.filament_g!=null?'edited':''}" data-id="${j.id}"
+            title="${j.filament_g!=null?'Entered by hand — click to change':'Click to record the filament used'}">${fmtG(j.filament_used_g)}</button></td>
+      <td class="muted">${fmtDur(j.duration_s)}</td>
       <td><span class="badge ${j.status}">${j.status}</span></td>
-      <td class="muted">${j.error_code?('err '+j.error_code):(j.status==='success'?'+'+j.quantity+' to part':'')}</td></tr>`);
+      <td class="muted">${detailFor(j)}</td></tr>`);
   }
+  hb.querySelectorAll('.fil').forEach(b=>b.onclick=()=>editFilament(+b.dataset.id));
 }
+
+// An unmatched external print has no part or file — fall back to whatever name
+// the printer reported for the task.
+const jobLabel=j=>(j.part_name?j.part_name+' — ':'')+(j.file_name||j.remote_name||'—');
+const fmtG=g=>g==null?'—':(g>=1000?(g/1000).toFixed(2)+' kg':g.toFixed(0)+' g');
+function fmtDur(s){
+  if(!s) return '—';
+  const h=Math.floor(s/3600), m=Math.round(s%3600/60);
+  return h?`${h}h ${m}m`:`${m}m`;
+}
+function detailFor(j){
+  if(j.error_code) return 'err '+j.error_code;
+  if(j.note) return j.note;
+  if(j.status==='success') return j.quantity?'+'+j.quantity+' to part':'not counted as parts';
+  return '';
+}
+async function editFilament(id){
+  const j=jobs.find(x=>x.id===id); if(!j)return;
+  const cur=j.filament_g!=null?j.filament_g:(j.filament_used_g??'');
+  const v=prompt('Filament used for this print, in grams (blank = use the file\'s figure):',cur);
+  if(v===null)return;
+  const body=v.trim()===''?{clear_filament:true}:{filament_g:parseFloat(v)};
+  if(body.filament_g!==undefined&&isNaN(body.filament_g)){alert('Enter a number of grams.');return;}
+  try{ await api(`/api/jobs/${id}`,{method:'PATCH',body:JSON.stringify(body)}); }
+  catch(e){ alert(e.message); }
+  loadAll();
+}
+document.getElementById('only-external').onchange=renderHistory;
 
 function renderBacklog(){
   const section=document.getElementById('backlog-section');

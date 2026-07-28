@@ -15,9 +15,11 @@
 </div>
 
 <h2 style="margin-top:26px">Per-printer</h2>
+<p class="muted">Includes prints started outside PrintMe. Those count toward machine time and
+filament; they only add to "Parts" when the print matched a file in the library.</p>
 <div class="tbl-wrap">
 <table class="tbl">
-  <thead><tr><th>Printer</th><th>Jobs</th><th>Success</th><th>Failed</th><th>Cancelled</th><th>Success rate</th><th>Parts</th><th>Filament</th><th>Print time</th></tr></thead>
+  <thead><tr><th>Printer</th><th>Jobs</th><th>External</th><th>Success</th><th>Failed</th><th>Cancelled</th><th>Success rate</th><th>Parts</th><th>Filament</th><th>Print time</th></tr></thead>
   <tbody id="printers-body"></tbody>
 </table>
 </div>
@@ -51,6 +53,7 @@ async function load(){
     ['v',sum.total_failed,'Failed prints'],
     ['v',fmtG(sum.total_filament_g),'Filament used'],
     ['v',sum.total_print_hours+' h','Print time'],
+    ['v',sum.total_external??0,'Started outside PrintMe'],
   ].map(([c,v,l])=>`<div class="tile"><div class="${c}">${v}</div><div class="l">${l}</div></div>`).join('');
 
   const pb=document.getElementById('parts-body');
@@ -60,9 +63,10 @@ async function load(){
      <td>${p.successful_prints}</td><td>${p.failed_prints}</td><td class="muted">${fmtDate(p.last_printed)}</td></tr>`));
 
   const rb=document.getElementById('printers-body');
-  rb.innerHTML=printers.length?'':'<tr><td colspan="9" class="muted">No printers yet.</td></tr>';
+  rb.innerHTML=printers.length?'':'<tr><td colspan="10" class="muted">No printers yet.</td></tr>';
   printers.forEach(p=>rb.insertAdjacentHTML('beforeend',
     `<tr><td>${p.name} <span class="muted">${p.model}</span></td><td>${p.total_jobs}</td>
+     <td class="muted">${p.external||0}</td>
      <td>${p.success}</td><td>${p.failed}</td><td>${p.cancelled}</td>
      <td>${p.success_rate==null?'—':p.success_rate+'%'}</td><td>${p.parts_produced}</td>
      <td>${fmtG(p.filament_g)}</td><td>${p.print_hours} h</td></tr>`));

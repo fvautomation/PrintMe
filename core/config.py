@@ -59,6 +59,11 @@ class Settings(BaseSettings):
     bambu_mqtt_port: int = 8883
     bambu_ftp_port: int = 990
 
+    # Log prints started outside PrintMe (Bambu Studio / Handy / touchscreen)
+    # by adopting them from printer telemetry, so the log book and stats are
+    # complete (#22). Turn off to record only prints PrintMe itself started.
+    track_external_prints: bool = True
+
     # --- Camera / go2rtc ---
     camera_enabled: bool = True
     # If unset, these default to <storage_dir>/../bin/... and <storage_dir>/../go2rtc.yaml

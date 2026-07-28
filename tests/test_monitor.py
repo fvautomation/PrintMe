@@ -50,7 +50,8 @@ def _run_sweep(monkeypatch, Session, gcode_state, progress_pct, seen_running=Tru
 
     monkeypatch.setattr(monitor_mod, "SessionLocal", Session)
     fake_status = SimpleNamespace(online=True, gcode_state=gcode_state,
-                                  progress_pct=progress_pct, error_code=None)
+                                  progress_pct=progress_pct, error_code=None,
+                                  subtask_name="x.gcode.3mf", remaining_min=0)
     monkeypatch.setattr(monitor_mod, "manager",
                         SimpleNamespace(status=lambda pid: fake_status))
 
