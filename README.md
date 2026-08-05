@@ -64,6 +64,10 @@ Migrations run automatically on boot; the default admin is seeded on first start
 5. **Stats** / **Dashboard** — per-printer stats, fleet overview, and total parts
    produced per unique part. External prints count toward machine time and
    filament; they only add to parts produced when they matched a library file.
+6. **Reports** — the same numbers for *a period you choose* and *the parts you
+   pick*: a stacked-bar (or line) chart over days/weeks/months, totals per part,
+   and a CSV export. Prints land in the period they finished in. The current
+   report is in the page URL, so a report can be bookmarked or pasted to someone.
 
 ## Camera (go2rtc)
 
@@ -91,6 +95,7 @@ files/             .3mf parse/verify, Part + PrintFile, upload/transfer
 jobs/              queue + lifecycle, JobMonitor (success/fail + external-print logging)
 camera/            go2rtc subprocess manager + snapshot proxy
 stats/             aggregation over the jobs table
+reports/           windowed/bucketed version of the same aggregation + CSV
 docs/              bambu-lan-protocol.md (H2D-verified MQTT/FTP/RTSP reference)
 spikes/            throwaway hardware-validation scripts
 ```

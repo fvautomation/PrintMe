@@ -259,6 +259,32 @@ Adoption is switched by `TRACK_EXTERNAL_PRINTS` (default on).
 
 ---
 
+## Reporting (derived, never stored)
+
+`stats/` answers "what have we made, ever"; `reports/` answers the same question
+for **a window and a subset of parts** (#23). Both are pure aggregations over
+`jobs` — there is no reporting table, no rollup job and no cache, so a report can
+never disagree with the log book, and editing/deleting a job changes every past
+report accordingly. `reports/` has no `models.py` or migration for that reason.
+
+- Time axis: a print is counted in the bucket its **`ended_at`** falls in, so one
+  job is in exactly one bucket. Only SUCCESS (credits parts/filament/time) and
+  FAILED (counted alongside) are history; queued/printing/cancelled are ignored.
+- Buckets are generated from the requested range, not from the data, so quiet
+  periods are drawn as gaps instead of vanishing from the chart. `auto`
+  granularity picks day/week/month by window length; `MAX_BUCKETS` refuses a
+  range that would render thousands of bars.
+- A week/month bucket at the edge of the window is a *partial* bucket: the axis
+  label is the bucket's start, but only jobs inside the requested range are
+  counted in it.
+- Filament goes through `jobs.models.effective_filament_g` — the same helper the
+  stats page and the API use, so the three can't drift.
+- The frontend chart is hand-rolled SVG in `templates/reports.html`. No chart
+  library: the app is LAN-only with no CDN reachable and no build step, and this
+  keeps that property.
+
+---
+
 ## Database
 
 - SQLite file on disk (`sqlite:///./storage/app.db`).

@@ -1,0 +1,364 @@
+{% extends "base.html" %}
+{% block title %}Reports — PrintMe{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Production report</h1>
+  <button id="csv-btn" class="btn ghost">Download CSV</button>
+</div>
+<p class="muted">Pick a period and the parts you care about. Prints are counted in the
+period they <em>finished</em> in.</p>
+
+<div class="panel controls">
+  <div class="ctl-row">
+    <label>From<input type="date" id="in-start"></label>
+    <label>To<input type="date" id="in-end"></label>
+    <label>Group by<select id="in-bucket">
+      <option value="auto">Auto</option>
+      <option value="day">Day</option>
+      <option value="week">Week</option>
+      <option value="month">Month</option>
+    </select></label>
+    <label>Show<select id="in-metric">
+      <option value="parts">Parts produced</option>
+      <option value="prints">Successful prints</option>
+      <option value="failed">Failed prints</option>
+      <option value="filament_g">Filament used</option>
+      <option value="hours">Print time</option>
+    </select></label>
+    <label>Chart<select id="in-chart">
+      <option value="bar">Stacked bars</option>
+      <option value="line">Lines</option>
+    </select></label>
+  </div>
+  <div class="ctl-row presets" id="presets">
+    <button class="btn sm ghost" data-days="7">Last 7 days</button>
+    <button class="btn sm ghost" data-days="30">Last 30 days</button>
+    <button class="btn sm ghost" data-days="90">Last 90 days</button>
+    <button class="btn sm ghost" data-preset="month">This month</button>
+    <button class="btn sm ghost" data-preset="year">This year</button>
+  </div>
+  <div class="ctl-row">
+    <details id="part-picker" class="picker">
+      <summary id="part-summary">All parts</summary>
+      <div class="picker-body">
+        <div class="picker-head">
+          <input id="part-search" placeholder="Filter parts…">
+          <button class="btn sm ghost" id="part-all">All</button>
+          <button class="btn sm ghost" id="part-none">Clear</button>
+        </div>
+        <div id="part-list"></div>
+      </div>
+    </details>
+    <label class="inline"><input type="checkbox" id="in-unmatched">
+      Include prints with no matched part</label>
+  </div>
+</div>
+
+<div id="error" class="alert-error" style="display:none"></div>
+
+<div id="tiles" class="tiles"></div>
+
+<div class="panel chart-panel">
+  <div class="chart-head"><span id="chart-title" class="muted"></span></div>
+  <!-- The <svg> is rebuilt as markup by the HTML parser (setting .innerHTML on an
+       SVG element itself is not universally supported). -->
+  <div id="chart-wrap"></div>
+  <div id="legend" class="legend"></div>
+  <div id="empty" class="empty muted" style="display:none">No prints finished in this period.</div>
+</div>
+
+<h2 style="margin-top:26px">Totals per part</h2>
+<div class="tbl-wrap">
+<table class="tbl">
+  <thead><tr><th>Part</th><th>#</th><th>Produced</th><th>Successful prints</th>
+    <th>Failed</th><th>Filament</th><th>Print time</th></tr></thead>
+  <tbody id="totals-body"></tbody>
+</table>
+</div>
+
+<style>
+.page-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:4px}
+.btn{background:var(--accent);color:#06240f;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
+.btn.ghost{background:var(--panel-2);color:var(--text);border:1px solid var(--border)}
+.btn.sm{padding:4px 9px;font-size:12px}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px;margin-top:14px}
+.controls{display:flex;flex-direction:column;gap:12px}
+.ctl-row{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}
+.ctl-row label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted)}
+.ctl-row label.inline{flex-direction:row;align-items:center;gap:6px;font-size:13px}
+select,input{background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:7px;font:inherit}
+.presets{gap:8px}
+.picker{position:relative;background:var(--panel-2);border:1px solid var(--border);border-radius:6px}
+.picker>summary{padding:7px 12px;cursor:pointer;font-size:13px;list-style:none}
+.picker>summary::after{content:' ▾';color:var(--muted)}
+.picker-body{position:absolute;z-index:5;top:100%;left:0;margin-top:4px;width:300px;max-width:80vw;
+  background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:10px}
+.picker-head{display:flex;gap:6px;margin-bottom:8px}
+.picker-head input{flex:1;min-width:0}
+#part-list{max-height:240px;overflow:auto;display:flex;flex-direction:column;gap:4px}
+#part-list label{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--text)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-top:14px}
+.tile{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px}
+.tile .v{font-size:24px;font-weight:700}
+.tile .v.accent{color:var(--accent)}
+.tile .l{color:var(--muted);font-size:12px;margin-top:2px}
+.chart-panel{padding:16px}
+.chart-head{display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px}
+#chart{width:100%;height:auto;display:block}
+.legend{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+.legend .item{display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;
+  padding:2px 6px;border-radius:6px;border:1px solid transparent}
+.legend .item:hover{border-color:var(--border)}
+.legend .item.off{opacity:.4}
+.legend .sw{width:11px;height:11px;border-radius:3px;flex:none}
+.empty{text-align:center;padding:28px 0}
+.tbl{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px}
+.tbl th{text-align:left;color:var(--muted);font-size:12px;padding:8px;border-bottom:1px solid var(--border)}
+.tbl td{padding:8px;border-bottom:1px solid var(--border)}
+.tbl tfoot td{font-weight:700;border-bottom:0}
+</style>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// Distinct-on-dark palette; series beyond it wrap around (legend disambiguates).
+const COLORS=['#22c55e','#38bdf8','#f59e0b','#a78bfa','#f472b6','#2dd4bf',
+              '#facc15','#fb7185','#60a5fa','#84cc16','#c084fc','#fdba74'];
+const METRIC_LABEL={parts:'Parts produced',prints:'Successful prints',
+  failed:'Failed prints',filament_g:'Filament used',hours:'Print time'};
+
+const el=id=>document.getElementById(id);
+// Local-calendar ISO date — toISOString() would shift to UTC and can land on the
+// previous day, which would quietly report the wrong window.
+const iso=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const fmtG=g=>g>=1000?(g/1000).toFixed(2)+' kg':(+g||0).toFixed(0)+' g';
+const fmtH=h=>(+h||0).toFixed(1)+' h';
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmtMetric=(m,v)=>m==='filament_g'?fmtG(v):m==='hours'?fmtH(v):String(v);
+
+let parts=[], report=null;
+const hidden=new Set();          // series keys toggled off in the legend
+
+// ---- state ---------------------------------------------------------------
+const state={start:null,end:null,bucket:'auto',metric:'parts',chart:'bar',
+             parts:new Set(),unmatched:false};
+
+function readUrl(){
+  const q=new URLSearchParams(location.search);
+  if(q.get('start')) state.start=q.get('start');
+  if(q.get('end')) state.end=q.get('end');
+  if(q.get('bucket')) state.bucket=q.get('bucket');
+  if(q.get('metric')) state.metric=q.get('metric');
+  if(q.get('chart')) state.chart=q.get('chart');
+  if(q.get('unmatched')==='1') state.unmatched=true;
+  q.getAll('part_ids').forEach(v=>state.parts.add(+v));
+  if(!state.end){ const t=new Date(); state.end=iso(t);
+    t.setDate(t.getDate()-29); state.start=state.start||iso(t); }
+}
+
+function query(){
+  const q=new URLSearchParams({start:state.start,end:state.end,
+    bucket:state.bucket,include_unmatched:state.unmatched});
+  [...state.parts].forEach(id=>q.append('part_ids',id));
+  return q;
+}
+
+function syncUrl(){
+  const q=query();
+  q.delete('include_unmatched');
+  if(state.unmatched) q.set('unmatched','1');
+  q.set('metric',state.metric); q.set('chart',state.chart);
+  history.replaceState(null,'','?'+q.toString());
+}
+
+function syncInputs(){
+  el('in-start').value=state.start; el('in-end').value=state.end;
+  el('in-bucket').value=state.bucket; el('in-metric').value=state.metric;
+  el('in-chart').value=state.chart; el('in-unmatched').checked=state.unmatched;
+  el('part-summary').textContent=state.parts.size
+    ? `${state.parts.size} part${state.parts.size>1?'s':''} selected` : 'All parts';
+}
+
+// ---- load ----------------------------------------------------------------
+async function loadParts(){
+  parts=await api('/api/parts');
+  renderPartList();
+}
+
+function renderPartList(){
+  const term=el('part-search').value.trim().toLowerCase();
+  el('part-list').innerHTML=parts
+    .filter(p=>!term||p.name.toLowerCase().includes(term)||(p.number||'').toLowerCase().includes(term))
+    .map(p=>`<label><input type="checkbox" value="${p.id}" ${state.parts.has(p.id)?'checked':''}>
+      ${esc(p.name)}${p.number?` <span class="muted">${esc(p.number)}</span>`:''}</label>`)
+    .join('')||'<span class="muted">No parts.</span>';
+}
+
+async function loadReport(){
+  syncInputs(); syncUrl();
+  el('error').style.display='none';
+  try{ report=await api('/api/reports/production?'+query().toString()); }
+  catch(e){ el('error').textContent=e.message; el('error').style.display='block'; return; }
+  render();
+}
+
+// ---- render --------------------------------------------------------------
+function seriesKey(s){ return s.part_id===null?'none':s.part_id; }
+
+function render(){
+  const t=report.totals;
+  el('tiles').innerHTML=[
+    ['v accent',t.parts,'Parts produced'],
+    ['v',t.prints,'Successful prints'],
+    ['v',t.failed,'Failed prints'],
+    ['v',t.success_rate==null?'—':t.success_rate+'%','Success rate'],
+    ['v',fmtG(t.filament_g),'Filament used'],
+    ['v',fmtH(t.hours),'Print time'],
+  ].map(([c,v,l])=>`<div class="tile"><div class="${c}">${v}</div><div class="l">${l}</div></div>`).join('');
+
+  el('chart-title').textContent=
+    `${METRIC_LABEL[state.metric]} per ${report.bucket} · ${report.start} → ${report.end}`;
+
+  const body=el('totals-body');
+  const ordered=[...report.series].sort((a,b)=>b.totals[state.metric]-a.totals[state.metric]);
+  body.innerHTML=ordered.length?ordered.map(s=>
+    `<tr><td>${esc(s.name)}</td><td class="muted">${esc(s.number||'')}</td>
+     <td>${s.totals.parts}</td><td>${s.totals.prints}</td><td>${s.totals.failed}</td>
+     <td>${fmtG(s.totals.filament_g)}</td><td>${fmtH(s.totals.hours)}</td></tr>`).join('')
+    :'<tr><td colspan="7" class="muted">Nothing produced in this period.</td></tr>';
+
+  renderLegend(); drawChart();
+}
+
+function renderLegend(){
+  el('legend').innerHTML=report.series.map((s,i)=>
+    `<span class="item ${hidden.has(String(seriesKey(s)))?'off':''}" data-key="${seriesKey(s)}">
+       <span class="sw" style="background:${COLORS[i%COLORS.length]}"></span>${esc(s.name)}</span>`).join('');
+}
+
+function bucketLabel(isoDate){
+  const [y,m,d]=isoDate.split('-').map(Number);
+  const dt=new Date(y,m-1,d);
+  if(report.bucket==='month') return dt.toLocaleDateString(undefined,{month:'short',year:'2-digit'});
+  return dt.toLocaleDateString(undefined,{month:'short',day:'numeric'});
+}
+
+function niceMax(v){
+  if(v<=0) return 1;
+  const mag=Math.pow(10,Math.floor(Math.log10(v)));
+  for(const s of [1,2,2.5,5,10]) if(v<=s*mag) return s*mag;
+  return 10*mag;
+}
+
+function drawChart(){
+  const W=960, H=340, L=58, R=14, T=14, B=48;
+  const m=state.metric;
+  const vis=report.series.map((s,i)=>({s,color:COLORS[i%COLORS.length]}))
+                         .filter(x=>!hidden.has(String(seriesKey(x.s))));
+  const n=report.buckets.length;
+  const any=vis.some(x=>x.s[m].some(v=>v>0));
+  el('empty').style.display=any?'none':'block';
+  if(!any){ el('chart-wrap').innerHTML=''; return; }
+
+  const stacked=state.chart==='bar';
+  const peak=stacked
+    ? Math.max(...report.buckets.map((_,i)=>vis.reduce((a,x)=>a+x.s[m][i],0)))
+    : Math.max(...vis.flatMap(x=>x.s[m]));
+  const top=niceMax(peak);
+  const plotW=W-L-R, plotH=H-T-B;
+  const band=plotW/n;
+  const x=i=>L+band*(i+0.5);
+  const y=v=>T+plotH-(v/top)*plotH;
+
+  const out=[];
+  // Y grid + ticks
+  for(let k=0;k<=4;k++){
+    const v=top*k/4, yy=y(v);
+    out.push(`<line x1="${L}" x2="${W-R}" y1="${yy}" y2="${yy}" stroke="#2a323f"/>`);
+    out.push(`<text x="${L-8}" y="${yy+4}" text-anchor="end" font-size="11" fill="#8b95a5">${
+      m==='filament_g'||m==='hours'?(+v.toFixed(1)):Math.round(v)}</text>`);
+  }
+  // X labels (thinned so they never collide)
+  const step=Math.ceil(n/14);
+  report.buckets.forEach((b,i)=>{
+    if(i%step) return;
+    out.push(`<text x="${x(i)}" y="${H-B+18}" text-anchor="middle" font-size="11"
+      fill="#8b95a5">${esc(bucketLabel(b))}</text>`);
+  });
+
+  if(stacked){
+    const bw=Math.max(2,Math.min(46,band*0.7));
+    report.buckets.forEach((b,i)=>{
+      let acc=0;
+      vis.forEach(({s,color})=>{
+        const v=s[m][i]; if(!v) return;
+        const y0=y(acc+v), y1=y(acc); acc+=v;
+        out.push(`<rect x="${x(i)-bw/2}" y="${y0}" width="${bw}" height="${Math.max(1,y1-y0)}"
+          fill="${color}" rx="2"><title>${esc(s.name)} · ${esc(bucketLabel(b))}: ${
+          esc(fmtMetric(m,v))}</title></rect>`);
+      });
+    });
+  } else {
+    vis.forEach(({s,color})=>{
+      const pts=s[m].map((v,i)=>`${x(i)},${y(v)}`).join(' ');
+      out.push(`<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2"
+        stroke-linejoin="round"/>`);
+      s[m].forEach((v,i)=>out.push(
+        `<circle cx="${x(i)}" cy="${y(v)}" r="${n>60?1.5:3}" fill="${color}"><title>${
+          esc(s.name)} · ${esc(bucketLabel(report.buckets[i]))}: ${esc(fmtMetric(m,v))}</title></circle>`));
+    });
+  }
+  out.push(`<line x1="${L}" x2="${W-R}" y1="${T+plotH}" y2="${T+plotH}" stroke="#2a323f"/>`);
+  el('chart-wrap').innerHTML=
+    `<svg id="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet"
+       role="img" aria-label="${esc(METRIC_LABEL[m])} per ${report.bucket}">${out.join('')}</svg>`;
+}
+
+// ---- wiring --------------------------------------------------------------
+el('in-start').onchange=e=>{ state.start=e.target.value; loadReport(); };
+el('in-end').onchange=e=>{ state.end=e.target.value; loadReport(); };
+el('in-bucket').onchange=e=>{ state.bucket=e.target.value; loadReport(); };
+el('in-unmatched').onchange=e=>{ state.unmatched=e.target.checked; loadReport(); };
+el('in-metric').onchange=e=>{ state.metric=e.target.value; syncUrl(); render(); };
+el('in-chart').onchange=e=>{ state.chart=e.target.value; syncUrl(); drawChart(); };
+
+el('presets').onclick=e=>{
+  const b=e.target.closest('button'); if(!b) return;
+  const now=new Date();
+  if(b.dataset.days){
+    const s=new Date(); s.setDate(s.getDate()-(+b.dataset.days-1));
+    state.start=iso(s); state.end=iso(now);
+  } else if(b.dataset.preset==='month'){
+    state.start=iso(new Date(now.getFullYear(),now.getMonth(),1)); state.end=iso(now);
+  } else {
+    state.start=iso(new Date(now.getFullYear(),0,1)); state.end=iso(now);
+  }
+  loadReport();
+};
+
+el('part-search').oninput=renderPartList;
+el('part-list').onchange=e=>{
+  const id=+e.target.value;
+  e.target.checked?state.parts.add(id):state.parts.delete(id);
+  loadReport();
+};
+el('part-all').onclick=()=>{ parts.forEach(p=>state.parts.add(p.id)); renderPartList(); loadReport(); };
+el('part-none').onclick=()=>{ state.parts.clear(); renderPartList(); loadReport(); };
+el('legend').onclick=e=>{
+  const item=e.target.closest('.item'); if(!item) return;
+  const k=item.dataset.key;
+  hidden.has(k)?hidden.delete(k):hidden.add(k);
+  renderLegend(); drawChart();
+};
+el('csv-btn').onclick=()=>{ location.href='/api/reports/production.csv?'+query().toString(); };
+// Clicking anywhere outside the part dropdown closes it.
+document.addEventListener('click',e=>{
+  const p=el('part-picker');
+  if(p.open && !p.contains(e.target)) p.open=false;
+});
+
+readUrl();
+loadParts();
+loadReport();
+</script>
+{% endblock %}

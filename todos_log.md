@@ -205,6 +205,50 @@ works. 66 tests pass.
 
 ---
 
+## Triaged 2026-07-31
+
+- **#23 — report system (time range + selectable parts, charted).** The stats
+  page only ever answered "ever, all parts"; there was no way to ask "how many
+  brackets did we make in June". **Effort: M. DONE.**
+  - New `reports/` feature package — **`service.py` + `router.py` only, no
+    models and no migration.** A report is a pure aggregation over `jobs`, the
+    same table stats reads, so it can't drift from the log book and old reports
+    stay correct if a job is edited. Filament resolves through the shared
+    `effective_filament_g()`.
+  - **`ended_at` is the timeline**, so a print counts in the period it finished
+    in and lands in exactly one bucket. SUCCESS credits parts/filament/time,
+    FAILED rides along (success-rate + a "failed prints" metric); queued and
+    cancelled are not history.
+  - **Empty buckets are emitted** — the axis is generated from the requested
+    range, not from the data, otherwise a quiet fortnight silently disappears
+    and the trend line lies. `auto` granularity picks day/week/month from the
+    window length; `MAX_BUCKETS=400` rejects `?bucket=day&start=1990-01-01`.
+  - Part selection: none = every part that actually produced (reporting 200
+    flat-zero library parts is noise); explicit selection = exactly those,
+    *including* the zero rows, so "did we make any Clips?" gets an answer.
+    `include_unmatched` opts in a pseudo-series for the `part_id IS NULL`
+    external prints (#22) — machine time only, never parts produced.
+  - `GET /api/reports/production` (+ `.csv` with the identical query params).
+    Page at `/reports`, nav entry after Stats.
+  - UI: date range + presets, grouping, metric switch (parts / prints / failed /
+    filament / time), part picker with search, stacked-bar **or** line chart,
+    clickable legend to isolate a series, totals-per-part table, CSV download.
+    The chart is **hand-rolled SVG** — no chart library, because the app is
+    LAN-only (no CDN) and has no build step. Report state is mirrored into the
+    URL query string, so a report is bookmarkable/shareable.
+  - Tests: `tests/test_reports.py` (13 cases — bucketing, window edges,
+    selection, unmatched, CSV). 102 pass. Verified end-to-end against a
+    throwaway instance (isolated STORAGE_DIR, port 8899) seeded with 4 months of
+    jobs: page + both endpoints 200, CSV downloads, guards return 400.
+  - **Known gap:** a week/month bucket at the edge of the range is partial (its
+    label is the bucket start, but only in-range jobs are counted). Fine for
+    "last 90 days"; matters if someone compares a partial first week against
+    full ones. Revisit only if it actually confuses someone.
+  - **Not built (deliberately, out of scope for the ask):** filtering a report by
+    printer, and scheduled/emailed reports.
+
+---
+
 ## Suggested order
 
 1. #9 (mobile responsive — after per-page CSS settles)
