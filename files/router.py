@@ -7,6 +7,8 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, Response
 from sqlalchemy.orm import Session
 
+from auth.permissions import require_operator, require_requester
+from core.config import settings
 from core.database import get_db
 from core.templates import templates
 from files import service
@@ -23,30 +25,51 @@ from printers.ftp_client import upload as ftp_upload
 
 router = APIRouter()
 
+# Read uploads in fixed-size chunks so an oversized file is rejected without
+# ever holding the whole thing in memory (see api_upload below).
+_UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MiB
+
 
 # --- HTML page ---
-@router.get("/files", response_class=HTMLResponse, include_in_schema=False)
+@router.get("/files", response_class=HTMLResponse, include_in_schema=False,
+            dependencies=[Depends(require_operator)])
 def files_page(request: Request):
     return templates.TemplateResponse(request, "files.html", {})
 
 
 # --- Files API ---
-@router.get("/api/files", response_model=list[FileRead])
+@router.get("/api/files", response_model=list[FileRead],
+            dependencies=[Depends(require_operator)])
 def api_list_files(db: Session = Depends(get_db)):
     return service.list_files(db)
 
 
-@router.post("/api/files/upload", response_model=FileRead, status_code=201)
+@router.post("/api/files/upload", response_model=FileRead, status_code=201,
+             dependencies=[Depends(require_operator)])
 async def api_upload(file: UploadFile = File(...), db: Session = Depends(get_db)):
     name = file.filename or "upload.gcode.3mf"
     if not name.lower().endswith(".3mf"):
         raise HTTPException(400, "Only .gcode.3mf files are accepted")
-    data = await file.read()
+
+    max_bytes = settings.max_upload_mb * 1024 * 1024
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(_UPLOAD_CHUNK_SIZE)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                413, f"File exceeds the {settings.max_upload_mb} MB upload limit")
+        chunks.append(chunk)
+    data = b"".join(chunks)
+
     pf = service.save_upload(db, name, data)
     return pf
 
 
-@router.get("/api/files/{file_id}")
+@router.get("/api/files/{file_id}", dependencies=[Depends(require_operator)])
 def api_get_file(file_id: int, db: Session = Depends(get_db)):
     pf = service.get_file(db, file_id)
     if not pf:
@@ -56,7 +79,8 @@ def api_get_file(file_id: int, db: Session = Depends(get_db)):
     return out
 
 
-@router.patch("/api/files/{file_id}", response_model=FileRead)
+@router.patch("/api/files/{file_id}", response_model=FileRead,
+              dependencies=[Depends(require_operator)])
 def api_update_file(file_id: int, data: FileUpdate, db: Session = Depends(get_db)):
     pf = service.get_file(db, file_id)
     if not pf:
@@ -66,7 +90,8 @@ def api_update_file(file_id: int, data: FileUpdate, db: Session = Depends(get_db
     return service.update_file(db, pf, data)
 
 
-@router.delete("/api/files/{file_id}", status_code=204)
+@router.delete("/api/files/{file_id}", status_code=204,
+               dependencies=[Depends(require_operator)])
 def api_delete_file(file_id: int, db: Session = Depends(get_db)):
     pf = service.get_file(db, file_id)
     if not pf:
@@ -77,7 +102,8 @@ def api_delete_file(file_id: int, db: Session = Depends(get_db)):
         raise HTTPException(409, str(exc))
 
 
-@router.get("/api/files/{file_id}/thumbnail")
+@router.get("/api/files/{file_id}/thumbnail",
+            dependencies=[Depends(require_operator)])
 def api_thumbnail(file_id: int, db: Session = Depends(get_db)):
     pf = service.get_file(db, file_id)
     if not pf:
@@ -97,7 +123,8 @@ def api_thumbnail(file_id: int, db: Session = Depends(get_db)):
                     headers={"Cache-Control": "no-cache"})
 
 
-@router.post("/api/files/{file_id}/transfer")
+@router.post("/api/files/{file_id}/transfer",
+             dependencies=[Depends(require_operator)])
 def api_transfer(file_id: int, req: TransferRequest, db: Session = Depends(get_db)):
     """Send the file to a printer's SD card over FTPS (blocking — threadpooled)."""
     pf = service.get_file(db, file_id)
@@ -118,19 +145,24 @@ def api_transfer(file_id: int, req: TransferRequest, db: Session = Depends(get_d
 
 
 # --- Parts API ---
-@router.get("/api/parts", response_model=list[PartRead])
+# Requester-readable: the part list populates the request-submission form, and
+# submitting a request is something every role (down to requester) may do.
+@router.get("/api/parts", response_model=list[PartRead],
+            dependencies=[Depends(require_requester)])
 def api_list_parts(db: Session = Depends(get_db)):
     return service.list_parts(db)
 
 
-@router.post("/api/parts", response_model=PartRead, status_code=201)
+@router.post("/api/parts", response_model=PartRead, status_code=201,
+             dependencies=[Depends(require_operator)])
 def api_create_part(data: PartCreate, db: Session = Depends(get_db)):
     if service.get_part_by_name(db, data.name):
         raise HTTPException(409, "A part with that name already exists")
     return service.create_part(db, data)
 
 
-@router.put("/api/parts/{part_id}", response_model=PartRead)
+@router.put("/api/parts/{part_id}", response_model=PartRead,
+            dependencies=[Depends(require_operator)])
 def api_update_part(part_id: int, data: PartUpdate, db: Session = Depends(get_db)):
     part = service.get_part(db, part_id)
     if not part:
@@ -140,7 +172,8 @@ def api_update_part(part_id: int, data: PartUpdate, db: Session = Depends(get_db
     return service.update_part(db, part, data)
 
 
-@router.delete("/api/parts/{part_id}", status_code=204)
+@router.delete("/api/parts/{part_id}", status_code=204,
+               dependencies=[Depends(require_operator)])
 def api_delete_part(part_id: int, db: Session = Depends(get_db)):
     part = service.get_part(db, part_id)
     if not part:

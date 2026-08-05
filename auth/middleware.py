@@ -1,9 +1,12 @@
-"""AuthMiddleware — inner middleware that enforces a logged-in session + roles.
+"""AuthMiddleware — authentication, and nothing else.
 
-Runs after SessionMiddleware has populated request.session. Unauthenticated
-requests to protected paths are redirected to /login (HTML) or 401 (API/JSON).
-A *requester* (least-privileged role, #12) is confined to the request-submission
-surface; everything else is staff-only.
+Runs after SessionMiddleware has populated request.session. It answers exactly
+one question: who is making this request? The answer lands on request.state for
+the authorization dependencies in auth/permissions.py to act on.
+
+Role rules deliberately do NOT live here. The previous prefix table was a
+parallel description of the routes that drifted out of sync with them — that is
+how a requester ended up able to POST/PUT/DELETE /api/parts.
 """
 from __future__ import annotations
 
@@ -11,32 +14,40 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse
 
-from auth.models import REQUESTER
+from auth.models import User
+from core.database import SessionLocal
 
 # Paths reachable without a session.
 _PUBLIC_PREFIXES = ("/login", "/logout", "/auth/microsoft", "/static",
                     "/health", "/favicon")
 
-# Paths a logged-in requester is allowed to reach. Everything else is staff-only.
-_REQUESTER_PREFIXES = ("/requests", "/api/requests", "/api/parts", "/logout")
-
 
 class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
+        request.state.user_id = None
+        request.state.role = None
+        request.state.username = None
+
         path = request.url.path
         if any(path.startswith(p) for p in _PUBLIC_PREFIXES):
             return await call_next(request)
 
-        if request.session.get("user_id") is None:
-            if path.startswith("/api/"):
-                return JSONResponse({"detail": "Not authenticated"}, status_code=401)
-            return RedirectResponse(url="/login", status_code=302)
+        user_id = request.session.get("user_id")
+        if user_id is not None:
+            # Read the role live: the DB is the source of truth, so a promotion
+            # or a disable takes effect on the very next request.
+            with SessionLocal() as db:
+                user = db.get(User, user_id)
+                if user is not None and user.is_active:
+                    request.state.user_id = user.id
+                    request.state.role = user.role
+                    request.state.username = user.username
 
-        # Role gate: requesters may only use the request-submission surface.
-        if request.session.get("role") == REQUESTER:
-            if not any(path.startswith(p) for p in _REQUESTER_PREFIXES):
-                if path.startswith("/api/"):
-                    return JSONResponse({"detail": "Not authorized"}, status_code=403)
-                return RedirectResponse(url="/requests", status_code=302)
+        if request.state.user_id is None:
+            request.session.clear()
+            if path.startswith("/api/"):
+                return JSONResponse({"detail": "Not authenticated"},
+                                    status_code=401)
+            return RedirectResponse(url="/login", status_code=302)
 
         return await call_next(request)

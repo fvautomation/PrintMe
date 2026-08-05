@@ -59,17 +59,17 @@ async function load(){
   const pb=document.getElementById('parts-body');
   pb.innerHTML=parts.length?'':'<tr><td colspan="6" class="muted">No parts yet.</td></tr>';
   parts.forEach(p=>pb.insertAdjacentHTML('beforeend',
-    `<tr><td>${p.name}</td><td class="muted">${p.number||''}</td><td>${p.produced}</td>
-     <td>${p.successful_prints}</td><td>${p.failed_prints}</td><td class="muted">${fmtDate(p.last_printed)}</td></tr>`));
+    `<tr><td>${esc(p.name)}</td><td class="muted">${esc(p.number||'')}</td><td>${esc(p.produced)}</td>
+     <td>${esc(p.successful_prints)}</td><td>${esc(p.failed_prints)}</td><td class="muted">${esc(fmtDate(p.last_printed))}</td></tr>`));
 
   const rb=document.getElementById('printers-body');
   rb.innerHTML=printers.length?'':'<tr><td colspan="10" class="muted">No printers yet.</td></tr>';
   printers.forEach(p=>rb.insertAdjacentHTML('beforeend',
-    `<tr><td>${p.name} <span class="muted">${p.model}</span></td><td>${p.total_jobs}</td>
-     <td class="muted">${p.external||0}</td>
-     <td>${p.success}</td><td>${p.failed}</td><td>${p.cancelled}</td>
-     <td>${p.success_rate==null?'—':p.success_rate+'%'}</td><td>${p.parts_produced}</td>
-     <td>${fmtG(p.filament_g)}</td><td>${p.print_hours} h</td></tr>`));
+    `<tr><td>${esc(p.name)} <span class="muted">${esc(p.model)}</span></td><td>${esc(p.total_jobs)}</td>
+     <td class="muted">${esc(p.external||0)}</td>
+     <td>${esc(p.success)}</td><td>${esc(p.failed)}</td><td>${esc(p.cancelled)}</td>
+     <td>${p.success_rate==null?'—':esc(p.success_rate)+'%'}</td><td>${esc(p.parts_produced)}</td>
+     <td>${esc(fmtG(p.filament_g))}</td><td>${esc(p.print_hours)} h</td></tr>`));
 }
 load();
 setInterval(load,10000);

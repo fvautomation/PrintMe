@@ -249,6 +249,141 @@ works. 66 tests pass.
 
 ---
 
+## Numbering note (merge, 2026-08-05)
+
+Branches independently claimed the same intake numbers **twice**: the external-print log book
+(shipped to main, and referenced as `#22` throughout `jobs/`, `stats/` and
+migration `a7e2c4b91d38`) and the Entra-auth + viewer-role work below. Main
+keeps #22 because it is baked into shipped code comments; the auth work is
+renumbered to **#25** and the host-clock item to **#24**. Same situation as
+the batch-4 collision above, resolved the same way.
+
+---
+
+## Code review 2026-07-24 (whole-codebase audit — security + data loss)
+
+Full audit of the app as it stood at 5d63782. Five issues fixed:
+
+- **Stored XSS → privilege escalation.** Every list view built rows with
+  `innerHTML` and raw interpolation, so a `requester` — the least-privileged
+  role — could put `<img src=x onerror=…>` in a request's note or free-text part
+  and have it execute in a staff session the moment the inbox was opened.
+  **Fix:** shared `esc()` helper in `static/js/app.js`, applied at every
+  interpolation across all six page templates; `hexColor()` in `printers.html`
+  now validates its hex triplet instead of echoing telemetry into a `style`
+  attribute.
+
+- **Deleting a printer destroyed its print history.** `jobs.printer_id` was
+  `ON DELETE CASCADE`, so retiring a printer silently deleted every job row
+  referencing it — and with it the parts-produced totals that `stats/service.py`
+  derives live from the jobs table specifically so they can't drift. **Fix:**
+  printers now follow the same contract as files (#17) — active job blocks the
+  delete, queued jobs are dropped as pending intent, terminal jobs are kept with
+  `printer_id` cleared. FK changed to RESTRICT as the loud-failure safety net
+  (`alembic/versions/a7e2c4f8b031`). `stats.summary()` also had to stop summing
+  per-printer rows, which would still have dropped the detached history (and
+  backlog jobs); it now aggregates over the jobs table directly.
+  Tests: `tests/test_printer_delete.py`.
+
+- **go2rtc exposed every printer's LAN access code.** Its config embeds
+  `rtsps://bblp:<access_code>@…` per printer and its API has no auth, yet
+  `GO2RTC_API` bound `0.0.0.0:1984` and compose published it — so anyone on the
+  network could read credentials the app deliberately withholds from its own API
+  (`printers/schemas.py`). **Fix:** go2rtc binds loopback, 1984/8555 are no
+  longer published, and the live view is proxied through the session-authenticated
+  `/api/printers/{id}/camera/stream`. **Trade-off:** that proxy is MJPEG, not
+  WebRTC — restoring WebRTC means proxying go2rtc's signalling websocket too.
+
+- **Filenames reached the FTP control channel unsanitized.** Upload accepted
+  `file.filename` after only a suffix check and `normalize_filename` stripped
+  only outer whitespace, so a CRLF injected a second FTP command in
+  `STOR <name>` and `../` escaped the SD card root. **Fix:** `_sanitize_stem`
+  drops path separators and non-printables, upload now normalizes too, and
+  `ftp_client._check_remote_name` re-checks at the chokepoint.
+  Tests: `tests/test_filename_safety.py`.
+
+- **Requesters could mutate parts.** Deferred, not fixed — it is being folded
+  into the Entra/role work below, since both rewrite the same gate.
+
+Also: `BAMBU_MQTT_PORT` / `BAMBU_FTP_PORT` were documented in `.env.example` but
+ignored (ports hardcoded) — now actually read; `requirements.txt` majors capped
+so a rebuild can't silently pull a breaking release; `parse_3mf` no longer leaks
+its `ZipFile`.
+
+### Open (next session)
+
+- **#22 Entra auth + a view-only requester role.** Joel: IT admins and others
+  should get *view + parts-requester* access but must not be able to start a
+  print remotely. Needs a role above `requester` (read the fleet) and below
+  `operator` (no start/cancel/queue mutation), plus the method-aware gate that
+  fixes the `/api/parts` hole. Entra app registration to be created by Jason.
+  Security note to address in the same change: `upsert_oauth_user` links an
+  OAuth identity to an existing local account **by email**, and `MS_TENANT_ID`
+  defaults to `common` — so any Microsoft account whose email matches a local
+  admin would inherit that account's role. Pin the tenant and gate the
+  email-link path before enabling OAuth.
+
+---
+
+## Triaged 2026-07-24 (batch 5 — #25)
+
+**#23 — Entra (Microsoft) auth + a view-only `viewer` role. DONE (commits
+b5390a1..26e5aeb, 11-task plan, 355/355 pass).**
+
+- **Role model.** Added a fourth role, `viewer`, between `requester` and
+  `operator`: ascending order `requester < viewer < operator < admin`, each a
+  superset of the one below (`auth/permissions.py::ROLE_ORDER`). `viewer` can
+  read the whole fleet (dashboard, printers, queues, stats, camera) and submit
+  part requests, but cannot start/cancel a print, queue, upload, approve
+  requests, or manage printers/users — the read-access-without-drive-access
+  gap Joel flagged. `is_admin` is now a derived property (`role == ADMIN`),
+  not a stored column.
+- **Gate moved from a prefix table to a dependency per route.** The old
+  `AuthMiddleware` prefix table was a parallel description of the routes that
+  had already drifted (a `requester` could POST/PUT/DELETE `/api/parts`).
+  Replaced with four ordered singletons (`require_requester/viewer/operator/
+  admin` in `auth/permissions.py`) applied via
+  `dependencies=[Depends(require_role(...))]` on every route individually —
+  deliberately not at the router/`include_router` level, since those
+  dependencies always run for the whole router and several routers here mix
+  tiers (`/api/parts` readable by `viewer`, writable only by `operator`).
+  `AuthMiddleware` now does authentication only: it resolves the live role
+  from the DB onto `request.state` every request, and the session cookie
+  carries only `user_id` — so a promotion or demotion takes effect on the very
+  next request instead of after up to 14 days (the old bug this replaces).
+- **Fail-closed guard test.** `tests/test_route_gating.py` walks every route
+  and fails the suite if any route has no gate; genuinely public paths are an
+  explicit `PUBLIC_PATHS` allowlist. Caught mid-plan that FastAPI no longer
+  flattens `include_router()`'d routers into `app.routes`, so a naive walk
+  found only 2 of ~40 routes — fixed via `fastapi.routing.iter_route_contexts`
+  and pinned with `test_route_walk_is_not_vacuous` so a future FastAPI change
+  that collapses the walk fails loudly instead of leaving the guard checking
+  nothing.
+- **Page-level redirects are UX, not security.** All page templates are empty
+  shells that fetch their data from the JSON APIs, so the API gates are the
+  real security boundary; a 403 on a page now redirects to somewhere the
+  caller's role can load instead of showing raw JSON, but that's convenience
+  only.
+- **Entra hardening,** the security note from the code-review batch:
+  `MS_TENANT_ID` must be a specific tenant GUID — `common`/`organizations`/
+  `consumers` are refused outright, since they'd let any Microsoft account in
+  the world sign in. A first Entra sign-in always provisions a **new**
+  least-privileged `requester` account rather than adopting an existing local
+  account by email — an email claim asserts identity, it doesn't prove it. An
+  admin promotes the new account, or links the Entra identity to an existing
+  one, from `/users`.
+- **`/users` (new, admin-only)** lets an admin create accounts, change roles,
+  disable accounts, and link/unlink an Entra identity. Refuses two mutations
+  to prevent lockout: removing the last active admin, and an admin changing
+  their own role or disabling their own account.
+
+Not done, and not claimed as done: restricting `operator`/`admin` from
+starting prints remotely was discussed and rejected — `viewer` narrows what
+the *new* role can do, not what the trusted roles can do. No code change was
+made for #23 (host clock).
+
+---
+
 ## Suggested order
 
 1. #9 (mobile responsive — after per-page CSS settles)

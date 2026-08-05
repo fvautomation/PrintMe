@@ -79,8 +79,7 @@ select,input,textarea{background:var(--panel-2);color:var(--text);border:1px sol
 
 {% block scripts %}
 <script>
-const ROLE = "{{ request.session.get('role','') }}";
-const STAFF = ROLE !== 'requester';
+const STAFF = {{ 'true' if request.state.role in ('admin', 'operator') else 'false' }};
 let requests=[], parts=[], files=[], printers=[];
 const fmtDate=s=>s?new Date(s).toLocaleString():'—';
 
@@ -103,13 +102,13 @@ function render(){
   if(!requests.length){ body.innerHTML=`<tr><td colspan="6" class="muted">No requests yet.</td></tr>`; return; }
   for(const r of requests){
     const tr=document.createElement('tr');
-    const who = STAFF ? `<td>${r.requester_name||'—'}</td>` : '';
-    tr.innerHTML=`<td>${fmtDate(r.created_at)}</td>${who}
-      <td>${r.label||''}</td>
-      <td>${r.note?`<span>${r.note}</span>`:'<span class="muted">—</span>'}
-        ${r.decision_note?`<div class="decision">→ ${r.decision_note}</div>`:''}</td>
-      <td><span class="badge ${r.status}">${r.status}</span></td>
-      <td><div class="reqbtns" data-id="${r.id}"></div></td>`;
+    const who = STAFF ? `<td>${esc(r.requester_name||'—')}</td>` : '';
+    tr.innerHTML=`<td>${esc(fmtDate(r.created_at))}</td>${who}
+      <td>${esc(r.label||'')}</td>
+      <td>${r.note?`<span>${esc(r.note)}</span>`:'<span class="muted">—</span>'}
+        ${r.decision_note?`<div class="decision">→ ${esc(r.decision_note)}</div>`:''}</td>
+      <td><span class="badge ${esc(r.status)}">${esc(r.status)}</span></td>
+      <td><div class="reqbtns" data-id="${esc(r.id)}"></div></td>`;
     body.appendChild(tr);
     const btns=tr.querySelector('.reqbtns');
     if(STAFF && r.status==='pending'){
@@ -130,7 +129,7 @@ function render(){
 const nd=document.getElementById('new-dialog');
 document.getElementById('new-btn').onclick=()=>{
   document.getElementById('sel-part').innerHTML='<option value="">— pick a part —</option>'
-    +parts.map(p=>`<option value="${p.id}">${p.name}${p.number?' ('+p.number+')':''}</option>`).join('');
+    +parts.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}${p.number?' ('+esc(p.number)+')':''}</option>`).join('');
   document.getElementById('in-text').value='';
   document.getElementById('in-qty').value=1;
   document.getElementById('in-note').value='';
@@ -159,10 +158,10 @@ function openApprove(r){
   const vf=files.filter(f=>f.verified);
   // Prefer files linked to the requested part.
   vf.sort((a,b)=> (b.part_id===r.part_id) - (a.part_id===r.part_id));
-  document.getElementById('ap-file').innerHTML=vf.map(f=>`<option value="${f.id}">${f.original_filename}</option>`).join('')
+  document.getElementById('ap-file').innerHTML=vf.map(f=>`<option value="${esc(f.id)}">${esc(f.original_filename)}</option>`).join('')
     || '<option value="">No verified files — upload one first</option>';
   document.getElementById('ap-printer').innerHTML='<option value="">— General queue —</option>'
-    +printers.map(p=>`<option value="${p.id}">${p.name}</option>`).join('');
+    +printers.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   document.getElementById('ap-copies').value=r.quantity||1;
   document.getElementById('ap-note').value='';
   document.getElementById('approve-error').style.display='none';

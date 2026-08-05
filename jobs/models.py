@@ -42,10 +42,13 @@ class Job(Base):
     __tablename__ = "jobs"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    # NULL printer_id => job sits in the general backlog (unassigned) until it's
-    # assigned to a specific printer's queue (#13).
+    # NULL printer_id => either a job in the general backlog (unassigned, #13)
+    # or a history row whose printer was later deleted.
+    # RESTRICT, not CASCADE: cascading here silently deleted a retired printer's
+    # whole print history (and its parts-produced totals). delete_printer clears
+    # these references first, same contract as delete_file.
     printer_id: Mapped[int | None] = mapped_column(
-        ForeignKey("printers.id", ondelete="CASCADE"), nullable=True, index=True
+        ForeignKey("printers.id", ondelete="RESTRICT"), nullable=True, index=True
     )
     # Nullable so a file can be deleted while its terminal jobs stay as the
     # audit log (their file_id is cleared, part_id/quantity keep stats intact).

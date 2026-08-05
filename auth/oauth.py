@@ -20,11 +20,27 @@ logger = logging.getLogger(__name__)
 _oauth = None  # cached authlib OAuth registry once configured
 
 
+# Tenant values that let ANY Microsoft account (personal or any organisation)
+# complete the flow. Combined with user provisioning that would mean anyone on
+# the internet can obtain an account here, so we refuse to enable OAuth at all
+# rather than degrade quietly.
+_MULTI_TENANT = {"common", "organizations", "consumers"}
+
+
 def microsoft_configured() -> bool:
-    """True only when the operator has supplied real Azure app credentials."""
-    return bool(settings.ms_oauth_enabled
-                and settings.ms_client_id
-                and settings.ms_client_secret)
+    """True only when the operator has supplied real, single-tenant creds."""
+    tenant = (settings.ms_tenant_id or "").strip().lower()
+    if not (settings.ms_oauth_enabled and settings.ms_client_id
+            and settings.ms_client_secret):
+        return False
+    if tenant in _MULTI_TENANT or not tenant:
+        logger.error(
+            "Microsoft login is enabled but MS_TENANT_ID is %r — refusing to "
+            "start the flow. Set it to your tenant GUID; a multi-tenant value "
+            "would let any Microsoft account sign in.",
+            settings.ms_tenant_id)
+        return False
+    return True
 
 
 def _registry():
@@ -38,7 +54,17 @@ def _registry():
         raise RuntimeError(
             "Microsoft login needs the 'authlib' package (pip install authlib)."
         ) from exc
-    tenant = settings.ms_tenant_id or "common"
+    # No fallback to "common" here: that is precisely the multi-tenant value
+    # microsoft_configured() refuses (any Microsoft account on earth could
+    # complete the flow), so defaulting to it inside the control the caller
+    # is relying on would be a fail-open hiding behind a fail-closed check.
+    # Callers must have already verified microsoft_configured() is True.
+    tenant = (settings.ms_tenant_id or "").strip()
+    if not tenant or tenant.lower() in _MULTI_TENANT:
+        raise RuntimeError(
+            "Refusing to build the Microsoft OAuth registry: MS_TENANT_ID is "
+            f"{settings.ms_tenant_id!r}, which microsoft_configured() also "
+            "refuses. Call microsoft_configured() before this.")
     oauth = OAuth()
     oauth.register(
         name="microsoft",
