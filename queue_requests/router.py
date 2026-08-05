@@ -5,6 +5,7 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 
 from auth.models import STAFF_ROLES, User
+from auth.permissions import require_operator, require_requester
 from core.database import get_db
 from core.templates import templates
 from files.models import Part
@@ -22,17 +23,13 @@ router = APIRouter()
 
 
 def _actor(request: Request) -> tuple[int | None, str]:
-    """(user_id, role) for the current session."""
-    return request.session.get("user_id"), request.session.get("role", "")
+    """(user_id, role) for the current request, as resolved by AuthMiddleware."""
+    return getattr(request.state, "user_id", None), \
+        getattr(request.state, "role", "") or ""
 
 
 def _is_staff(role: str) -> bool:
     return role in STAFF_ROLES
-
-
-def _require_staff(request: Request) -> None:
-    if not _is_staff(request.session.get("role", "")):
-        raise HTTPException(403, "Staff only")
 
 
 def _enrich(db: Session, req: PartRequest) -> RequestRead:
@@ -54,14 +51,16 @@ def _enrich(db: Session, req: PartRequest) -> RequestRead:
 
 
 # --- HTML page ---
-@router.get("/requests", response_class=HTMLResponse, include_in_schema=False)
+@router.get("/requests", response_class=HTMLResponse, include_in_schema=False,
+            dependencies=[Depends(require_requester)])
 def requests_page(request: Request):
     return templates.TemplateResponse(request, "requests.html", {})
 
 
 # --- API ---
-@router.get("/api/requests", response_model=list[RequestRead])
-def api_list(status: str | None = None, request: Request = None,
+@router.get("/api/requests", response_model=list[RequestRead],
+            dependencies=[Depends(require_requester)])
+def api_list(request: Request, status: str | None = None,
              db: Session = Depends(get_db)):
     user_id, role = _actor(request)
     # Requesters only ever see their own requests.
@@ -70,7 +69,8 @@ def api_list(status: str | None = None, request: Request = None,
     return [_enrich(db, r) for r in reqs]
 
 
-@router.post("/api/requests", response_model=RequestRead, status_code=201)
+@router.post("/api/requests", response_model=RequestRead, status_code=201,
+             dependencies=[Depends(require_requester)])
 def api_create(data: RequestCreate, request: Request,
                db: Session = Depends(get_db)):
     user_id, _ = _actor(request)
@@ -81,10 +81,10 @@ def api_create(data: RequestCreate, request: Request,
     return _enrich(db, req)
 
 
-@router.post("/api/requests/{request_id}/approve", response_model=RequestRead)
+@router.post("/api/requests/{request_id}/approve", response_model=RequestRead,
+             dependencies=[Depends(require_operator)])
 def api_approve(request_id: int, data: ApproveRequest, request: Request,
                 db: Session = Depends(get_db)):
-    _require_staff(request)
     req = service.get(db, request_id)
     if not req:
         raise HTTPException(404, "Request not found")
@@ -96,10 +96,10 @@ def api_approve(request_id: int, data: ApproveRequest, request: Request,
     return _enrich(db, req)
 
 
-@router.post("/api/requests/{request_id}/reject", response_model=RequestRead)
+@router.post("/api/requests/{request_id}/reject", response_model=RequestRead,
+             dependencies=[Depends(require_operator)])
 def api_reject(request_id: int, data: RejectRequest, request: Request,
                db: Session = Depends(get_db)):
-    _require_staff(request)
     req = service.get(db, request_id)
     if not req:
         raise HTTPException(404, "Request not found")
@@ -111,7 +111,8 @@ def api_reject(request_id: int, data: RejectRequest, request: Request,
     return _enrich(db, req)
 
 
-@router.delete("/api/requests/{request_id}", status_code=204)
+@router.delete("/api/requests/{request_id}", status_code=204,
+               dependencies=[Depends(require_requester)])
 def api_delete(request_id: int, request: Request, db: Session = Depends(get_db)):
     req = service.get(db, request_id)
     if not req:

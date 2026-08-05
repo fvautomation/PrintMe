@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 
+from auth.permissions import require_admin, require_operator, require_viewer
 from camera.manager import manager as camera_manager
 from core.database import get_db
 from core.templates import templates
@@ -24,13 +25,15 @@ _VALID_ACTIONS = {"pause", "resume", "stop", "pushall"}
 
 
 # --- HTML page ---
-@router.get("/printers", response_class=HTMLResponse, include_in_schema=False)
+@router.get("/printers", response_class=HTMLResponse, include_in_schema=False,
+            dependencies=[Depends(require_viewer)])
 def printers_page(request: Request):
     return templates.TemplateResponse(request, "printers.html", {})
 
 
 # --- JSON API ---
-@router.get("/api/printers", response_model=list[PrinterWithStatus])
+@router.get("/api/printers", response_model=list[PrinterWithStatus],
+            dependencies=[Depends(require_viewer)])
 def api_list(db: Session = Depends(get_db)):
     out: list[PrinterWithStatus] = []
     for p in service.list_printers(db):
@@ -40,7 +43,8 @@ def api_list(db: Session = Depends(get_db)):
     return out
 
 
-@router.post("/api/printers", response_model=PrinterRead, status_code=201)
+@router.post("/api/printers", response_model=PrinterRead, status_code=201,
+             dependencies=[Depends(require_admin)])
 def api_create(data: PrinterCreate, db: Session = Depends(get_db)):
     if service.get_by_name(db, data.name):
         raise HTTPException(409, "A printer with that name already exists")
@@ -50,7 +54,8 @@ def api_create(data: PrinterCreate, db: Session = Depends(get_db)):
     return printer
 
 
-@router.get("/api/printers/{printer_id}", response_model=PrinterWithStatus)
+@router.get("/api/printers/{printer_id}", response_model=PrinterWithStatus,
+            dependencies=[Depends(require_viewer)])
 def api_get(printer_id: int, db: Session = Depends(get_db)):
     printer = service.get(db, printer_id)
     if not printer:
@@ -60,7 +65,8 @@ def api_get(printer_id: int, db: Session = Depends(get_db)):
     return item
 
 
-@router.put("/api/printers/{printer_id}", response_model=PrinterRead)
+@router.put("/api/printers/{printer_id}", response_model=PrinterRead,
+            dependencies=[Depends(require_admin)])
 def api_update(printer_id: int, data: PrinterUpdate, db: Session = Depends(get_db)):
     printer = service.get(db, printer_id)
     if not printer:
@@ -75,24 +81,30 @@ def api_update(printer_id: int, data: PrinterUpdate, db: Session = Depends(get_d
     return printer
 
 
-@router.delete("/api/printers/{printer_id}", status_code=204)
+@router.delete("/api/printers/{printer_id}", status_code=204,
+               dependencies=[Depends(require_admin)])
 def api_delete(printer_id: int, db: Session = Depends(get_db)):
     printer = service.get(db, printer_id)
     if not printer:
         raise HTTPException(404, "Printer not found")
-    service.delete(db, printer)
+    try:
+        service.delete(db, printer)
+    except service.PrinterInUseError as exc:
+        raise HTTPException(409, str(exc))
     manager.sync()
     camera_manager.sync()
 
 
-@router.get("/api/printers/{printer_id}/status", response_model=PrinterStatus)
+@router.get("/api/printers/{printer_id}/status", response_model=PrinterStatus,
+            dependencies=[Depends(require_viewer)])
 def api_status(printer_id: int, db: Session = Depends(get_db)):
     if not service.get(db, printer_id):
         raise HTTPException(404, "Printer not found")
     return manager.status(printer_id)
 
 
-@router.post("/api/printers/{printer_id}/command")
+@router.post("/api/printers/{printer_id}/command",
+             dependencies=[Depends(require_operator)])
 def api_command(printer_id: int, cmd: CommandRequest, db: Session = Depends(get_db)):
     if not service.get(db, printer_id):
         raise HTTPException(404, "Printer not found")

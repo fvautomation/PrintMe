@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from sqlalchemy.orm import Session
 
+from auth.permissions import require_viewer
 from core.database import get_db
 from core.templates import templates
 from reports import service
@@ -37,12 +38,13 @@ def _build(db: Session, start, end, part_ids, bucket, include_unmatched) -> dict
         raise HTTPException(400, str(e))
 
 
-@router.get("/reports", response_class=HTMLResponse, include_in_schema=False)
+@router.get("/reports", response_class=HTMLResponse, include_in_schema=False,
+            dependencies=[Depends(require_viewer)])
 def reports_page(request: Request):
     return templates.TemplateResponse(request, "reports.html", {})
 
 
-@router.get("/api/reports/production")
+@router.get("/api/reports/production", dependencies=[Depends(require_viewer)])
 def api_production(
     start: date | None = _Start,
     end: date | None = _End,
@@ -55,6 +57,7 @@ def api_production(
 
 
 @router.get("/api/reports/production.csv", response_class=PlainTextResponse,
+            dependencies=[Depends(require_viewer)],
             include_in_schema=False)
 def api_production_csv(
     start: date | None = _Start,

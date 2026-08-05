@@ -22,17 +22,31 @@ services:
       # Secrets + session config, reused from ./.env (compose substitutes these).
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-changeme}
+      # Blank by default on purpose: a fixed default password would be
+      # identical on every install. Left blank (or "changeme"), seed_admin
+      # generates a random one and logs it once on first boot -- watch
+      # `docker logs printme` right after `docker compose up` the first time.
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       SESSION_MAX_AGE: ${SESSION_MAX_AGE:-1209600}
-      SESSION_HTTPS_ONLY: ${SESSION_HTTPS_ONLY:-false}
+      # Secure by default. Only relevant here if you're pointing this compose
+      # file at plain http for some reason -- a real deployment behind Caddy
+      # terminates HTTPS and must leave this true.
+      SESSION_HTTPS_ONLY: ${SESSION_HTTPS_ONLY:-true}
+      # Set to Caddy's bridge-network address (or "*") once PrintMe is only
+      # reachable through it -- see README.md "Deploying behind a reverse
+      # proxy". Left at 127.0.0.1, X-Forwarded-Proto/-For from Caddy are
+      # ignored: generated URLs come out http://, and the login throttle
+      # (auth/throttle.py) sees every client as one shared IP.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
       DEBUG: ${DEBUG:-false}
       # STORAGE_DIR, GO2RTC_BIN/CONFIG/API, FFMPEG_BIN, APP_HOST/PORT are set in the image.
 
     ports:
+      # Only the app is published. go2rtc binds loopback inside the container and
+      # is proxied by the app (camera/router.py) so camera access requires a
+      # session — publishing 1984 would expose go2rtc's unauthenticated API, whose
+      # config contains every printer's LAN access code.
       - "8888:8887"        # app UI/API (host 8888 -> container 8887; host 8887 is used by another app)
-      - "1984:1984"        # go2rtc player/API — browser connects here DIRECTLY
-      - "8555:8555"        # go2rtc WebRTC media (TCP)
-      - "8555:8555/udp"    # go2rtc WebRTC media (UDP) — needed for low-latency live view
 
     volumes:
       # One named volume at /data holds both the generated go2rtc.yaml (/data) and

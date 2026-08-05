@@ -27,7 +27,8 @@ from __future__ import annotations
 
 import logging
 import threading
-from datetime import datetime, timedelta
+import time
+from datetime import timedelta
 
 from sqlalchemy import select
 
@@ -58,6 +59,16 @@ class JobMonitor:
         # subtask_name rather than a plain flag so that a genuinely different
         # print started right afterwards is still picked up immediately.
         self._cooling: dict[int, str | None] = {}
+        # job id -> time.monotonic() when a sweep first observed the job in
+        # PRINTING without having seen it actually running yet. The start
+        # grace (below) is measured from this rather than from
+        # `job.started_at`, a wall-clock DB column: on a host whose clock
+        # steps backwards (#24), `datetime.now() - job.started_at` can be
+        # wrong by the same magnitude as the grace itself. A process restart
+        # loses this dict and simply restarts the grace for any job still
+        # waiting to be seen running — safer than trusting a wall-clock
+        # delta across the gap.
+        self._start_seen: dict[int, float] = {}
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -84,6 +95,14 @@ class JobMonitor:
     def _sweep(self) -> None:
         with SessionLocal() as db:
             active = service.list_jobs(db, status=PRINTING)
+            active_ids = {job.id for job in active}
+            # Jobs that left PRINTING since the last sweep (concluded, or the
+            # row vanished) no longer need grace tracking — drop them so this
+            # dict cannot grow without bound over a long-running process.
+            for job_id in list(self._start_seen):
+                if job_id not in active_ids:
+                    self._start_seen.pop(job_id, None)
+
             for job in active:
                 status = manager.status(job.printer_id)
                 if status is None or not status.online:
@@ -98,6 +117,7 @@ class JobMonitor:
                     if not job.seen_running:
                         job.seen_running = True
                         db.commit()
+                        self._start_seen.pop(job.id, None)  # grace no longer applies
                     # 100% while still "running" (final cooldown) IS completion.
                     # Catch it now, before the state can flip to IDLE and the
                     # percent reset, so a finished print is never left stuck.
@@ -125,8 +145,16 @@ class JobMonitor:
                     # immediately (this caused false failures). Only after a grace
                     # period, if the printer never left the failed/idle state, treat
                     # it as a rejected start.
-                    started = job.started_at or datetime.now()
-                    if gs in ("FAILED", "IDLE") and datetime.now() - started > _START_GRACE:
+                    #
+                    # Elapsed time is measured with time.monotonic() from the sweep
+                    # that first observed this job PRINTING-but-not-yet-running (see
+                    # `self._start_seen` in __init__), not from `job.started_at` — a
+                    # wall-clock DB column compared against `datetime.now()` is
+                    # exactly as unreliable as the ~25s clock oscillation the grace
+                    # itself is sized for (#24).
+                    first_seen = self._start_seen.setdefault(job.id, time.monotonic())
+                    elapsed = time.monotonic() - first_seen
+                    if gs in ("FAILED", "IDLE") and elapsed > _START_GRACE.total_seconds():
                         code = str(status.error_code or "")
                         service.mark_failed(db, job, code)
                         logger.warning("job %s: never started (printer %s, error %s) "
@@ -135,6 +163,7 @@ class JobMonitor:
                 if job.status in TERMINAL_STATES and job.printer_id is not None:
                     # Block re-adopting this same print during its cooldown.
                     self._cooling[job.printer_id] = status.subtask_name
+                    self._start_seen.pop(job.id, None)
 
             if settings.track_external_prints:
                 self._adopt_external(db)

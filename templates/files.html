@@ -112,7 +112,7 @@ async function loadAll() {
 
 function partOptions(sel) {
   return ['<option value="">— unassigned —</option>']
-    .concat(parts.map(p => `<option value="${p.id}" ${p.id===sel?'selected':''}>${p.name}${p.number?' ('+p.number+')':''}</option>`))
+    .concat(parts.map(p => `<option value="${esc(p.id)}" ${p.id===sel?'selected':''}>${esc(p.name)}${p.number?' ('+esc(p.number)+')':''}</option>`))
     .join('');
 }
 
@@ -126,25 +126,25 @@ function renderFiles() {
     const thumbSrc = `/api/files/${f.id}/thumbnail?v=${(f.sha256||'').slice(0,8)}`;
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td>${f.verified?`<img class="thumb" src="${thumbSrc}" onerror="this.style.visibility='hidden'">`:'<div class="thumb"></div>'}</td>
+      <td>${f.verified?`<img class="thumb" src="${esc(thumbSrc)}" onerror="this.style.visibility='hidden'">`:'<div class="thumb"></div>'}</td>
       <td>
-        <div class="fname-row"><span class="fname">${f.original_filename}</span>
-          <button class="icon-btn rename" data-fid="${f.id}" title="Rename">✎</button></div>
-        <div class="muted">${fmtSize(f.size_bytes)}</div>${f.verify_error?`<div class="ferr">${f.verify_error}</div>`:''}</td>
-      <td><select data-fid="${f.id}" class="part-sel">${partOptions(f.part_id)}</select></td>
-      <td>${f.plate_count||'—'}</td>
-      <td>${f.total_objects||'—'}</td>
-      <td>${f.verified?fil:'—'}</td>
-      <td>${fmtTime(f.total_time_s)}</td>
+        <div class="fname-row"><span class="fname">${esc(f.original_filename)}</span>
+          <button class="icon-btn rename" data-fid="${esc(f.id)}" title="Rename">✎</button></div>
+        <div class="muted">${esc(fmtSize(f.size_bytes))}</div>${f.verify_error?`<div class="ferr">${esc(f.verify_error)}</div>`:''}</td>
+      <td><select data-fid="${esc(f.id)}" class="part-sel">${partOptions(f.part_id)}</select></td>
+      <td>${esc(f.plate_count||'—')}</td>
+      <td>${esc(f.total_objects||'—')}</td>
+      <td>${f.verified?esc(fil):'—'}</td>
+      <td>${esc(fmtTime(f.total_time_s))}</td>
       <td>${f.verified?'<span class="badge ok">verified</span>':'<span class="badge bad">failed</span>'}</td>
       <td><div class="rowbtns">
         <input class="copies" type="number" min="1" max="99" value="1" title="Copies" ${f.verified?'':'disabled'}>
-        <select class="send-sel" data-fid="${f.id}" ${f.verified?'':'disabled'}>
+        <select class="send-sel" data-fid="${esc(f.id)}" ${f.verified?'':'disabled'}>
           <option value="">Queue on…</option>
           <option value="general">General queue</option>
-          ${printers.map(p=>`<option value="${p.id}">${p.name}</option>`).join('')}
+          ${printers.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}
         </select>
-        <button class="btn sm ghost del" data-fid="${f.id}">✕</button>
+        <button class="btn sm ghost del" data-fid="${esc(f.id)}">✕</button>
       </div></td>`;
     body.appendChild(tr);
   }
@@ -244,8 +244,8 @@ function renderParts(){
     li.className = 'part-item';
     li.innerHTML = `
       <div class="part-info">
-        <div class="part-name">${p.name}${p.number?` <span class="muted">#${p.number}</span>`:''}</div>
-        ${p.description?`<div class="part-desc muted">${p.description}</div>`:''}
+        <div class="part-name">${esc(p.name)}${p.number?` <span class="muted">#${esc(p.number)}</span>`:''}</div>
+        ${p.description?`<div class="part-desc muted">${esc(p.description)}</div>`:''}
       </div>
       <div class="part-actions">
         <button class="icon-btn edit" title="Edit">✎</button>

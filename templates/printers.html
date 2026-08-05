@@ -3,7 +3,9 @@
 {% block content %}
 <div class="page-head">
   <h1>Printers</h1>
+  {% if request.state.role == 'admin' %}
   <button id="add-btn" class="btn">+ Add printer</button>
+  {% endif %}
 </div>
 
 <dialog id="add-dialog">
@@ -43,7 +45,7 @@
 <dialog id="cam-dialog">
   <div class="cam-modal">
     <div class="cam-modal-head"><b id="cam-title"></b><button id="cam-close" class="btn ghost sm">✕</button></div>
-    <iframe id="cam-frame" allow="autoplay" allowfullscreen></iframe>
+    <img id="cam-frame" alt="">
     <div id="cam-msg" class="muted"></div>
   </div>
 </dialog>
@@ -54,8 +56,10 @@
       <span class="dot"></span>
       <span class="pname"></span>
       <span class="pmodel muted"></span>
+      {% if request.state.role == 'admin' %}
       <button class="rename btn ghost sm" title="Rename">✎</button>
       <button class="del btn ghost sm" title="Remove">✕</button>
+      {% endif %}
     </div>
     <div class="state-row"><span class="gstate badge"></span><span class="pip muted"></span></div>
     <div class="alerts"></div>
@@ -68,11 +72,15 @@
     <div class="progress-wrap"><div class="progress-bar"><i></i></div><span class="ptext muted"></span></div>
     <div class="ams-row"></div>
     <div class="controls">
+      {% if request.state.role in ('admin', 'operator') %}
       <button class="btn sm act" data-act="resume">▶ Resume</button>
       <button class="btn sm act" data-act="pause">⏸ Pause</button>
       <button class="btn sm act danger" data-act="stop">⏹ Stop</button>
+      {% endif %}
       <button class="btn sm ghost cam-btn">📷 Live</button>
+      {% if request.state.role in ('admin', 'operator') %}
       <button class="btn sm ghost sync-btn" title="Refresh settings & loaded filaments">⟳ Sync</button>
+      {% endif %}
     </div>
   </div>
 </template>
@@ -113,7 +121,7 @@
 .cam-wrap .cam-off { position:absolute; font-size:12px; }
 .cam-modal { display:flex; flex-direction:column; gap:10px; }
 .cam-modal-head { display:flex; align-items:center; justify-content:space-between; }
-#cam-frame { width:70vw; max-width:900px; aspect-ratio:16/9; border:0; border-radius:8px; background:#000; }
+#cam-frame { width:70vw; max-width:900px; aspect-ratio:16/9; border:0; border-radius:8px; background:#000; object-fit:contain; }
 #cam-dialog { width:auto; }
 dialog { background:var(--panel); color:var(--text); border:1px solid var(--border); border-radius:12px; padding:24px; width:340px; }
 dialog::backdrop { background:#000a; }
@@ -126,23 +134,30 @@ dialog input, dialog select { padding:9px; border-radius:8px; border:1px solid v
 
 {% block scripts %}
 <script>
+const CAN_OPERATE = {{ 'true' if request.state.role in ('admin', 'operator') else 'false' }};
+const CAN_ADMIN = {{ 'true' if request.state.role == 'admin' else 'false' }};
 const grid = document.getElementById('printer-grid');
 const cards = new Map();
 
+// Validate strictly: this value lands in a `style="background:…"` attribute, so
+// anything that isn't a plain hex triplet must not be echoed back.
 function hexColor(c) {
   if (!c) return 'transparent';
-  const h = c.length >= 6 ? c.slice(0, 6) : c;
-  return '#' + h;
+  const h = String(c).replace(/^#/, '').slice(0, 6);
+  return /^[0-9a-fA-F]{6}$/.test(h) ? '#' + h : 'transparent';
 }
 
 function renderCard(p) {
   let el = cards.get(p.id);
   if (!el) {
     el = document.getElementById('card-tpl').content.firstElementChild.cloneNode(true);
-    el.querySelector('.del').onclick = () => removePrinter(p.id, p.name);
-    el.querySelector('.rename').onclick = () =>
+    const delBtn = el.querySelector('.del');
+    if (delBtn) delBtn.onclick = () => removePrinter(p.id, p.name);
+    const renameBtn = el.querySelector('.rename');
+    if (renameBtn) renameBtn.onclick = () =>
       openRename(p.id, el.querySelector('.pname').textContent);
-    el.querySelector('.sync-btn').onclick = (e) => syncPrinter(p.id, e.currentTarget);
+    const syncBtn = el.querySelector('.sync-btn');
+    if (syncBtn) syncBtn.onclick = (e) => syncPrinter(p.id, e.currentTarget);
     el.querySelectorAll('.act').forEach(b =>
       b.onclick = () => command(p.id, b.dataset.act));
     el.querySelector('.cam-btn').onclick = () => openCamera(p);
@@ -172,15 +187,15 @@ function renderCard(p) {
       const a = document.createElement('div');
       a.className = 'alert';
       a.innerHTML = `<span class="sev">error</span><span>Print fault</span>
-        <span class="acode">${s.print_error_text}</span>`;
+        <span class="acode">${esc(s.print_error_text)}</span>`;
       alerts.appendChild(a);
     }
     (s.hms || []).forEach(h => {
       const a = document.createElement('div');
       a.className = 'alert ' + (h.severity || 'common');
-      a.innerHTML = `<span class="sev">${h.severity}</span>
-        <span class="acode">${h.code}</span>
-        <a href="${h.url}" target="_blank" rel="noopener">details ↗</a>`;
+      a.innerHTML = `<span class="sev">${esc(h.severity)}</span>
+        <span class="acode">${esc(h.code)}</span>
+        <a href="${esc(h.url)}" target="_blank" rel="noopener">details ↗</a>`;
       alerts.appendChild(a);
     });
   }
@@ -189,7 +204,7 @@ function renderCard(p) {
   (s.ams || []).forEach(tr => {
     const d = document.createElement('span');
     d.className = 'tray';
-    d.innerHTML = `<span class="swatch" style="background:${hexColor(tr.color)}"></span>${tr.empty ? '—' : tr.type}`;
+    d.innerHTML = `<span class="swatch" style="background:${hexColor(tr.color)}"></span>${tr.empty ? '—' : esc(tr.type)}`;
     ams.appendChild(d);
   });
   // Live snapshot thumbnail (refreshes on each poll).
@@ -206,20 +221,25 @@ async function openCamera(p) {
   const dlg = document.getElementById('cam-dialog');
   document.getElementById('cam-title').textContent = p.name + ' — live';
   const frame = document.getElementById('cam-frame'), msg = document.getElementById('cam-msg');
-  frame.src = 'about:blank'; msg.textContent = 'Connecting…';
+  frame.removeAttribute('src'); msg.textContent = 'Connecting…';
   dlg.showModal();
   try {
     const info = await api(`/api/printers/${p.id}/camera`);
     if (info.available) {
-      frame.src = `http://${location.hostname}:${info.port}/stream.html?src=${info.stream}`;
-      msg.textContent = '';
+      // Same-origin MJPEG proxied behind the session (camera/router.py); the
+      // browser never reaches go2rtc directly.
+      frame.onerror = () => { msg.textContent = 'Camera stream ended or unavailable.'; };
+      frame.onload = () => { msg.textContent = ''; };
+      frame.src = `${info.stream_url}?t=${Date.now()}`;
     } else {
       msg.textContent = info.reason || 'Camera not available (is the printer online and go2rtc running?)';
     }
   } catch (e) { msg.textContent = 'Camera error: ' + e.message; }
 }
 document.getElementById('cam-close').onclick = () => {
-  document.getElementById('cam-frame').src = 'about:blank';
+  // Clearing src aborts the MJPEG request — otherwise the connection (and the
+  // upstream transcode) stays open after the dialog closes.
+  document.getElementById('cam-frame').removeAttribute('src');
   document.getElementById('cam-dialog').close();
 };
 
@@ -288,7 +308,8 @@ document.getElementById('rename-form').addEventListener('submit', async (ev) => 
 
 // Add dialog
 const dialog = document.getElementById('add-dialog');
-document.getElementById('add-btn').onclick = () => dialog.showModal();
+const addBtn = document.getElementById('add-btn');
+if (addBtn) addBtn.onclick = () => dialog.showModal();
 document.getElementById('add-form').addEventListener('submit', async (ev) => {
   if (ev.submitter && ev.submitter.value !== 'ok') return;
   ev.preventDefault();

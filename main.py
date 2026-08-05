@@ -8,19 +8,24 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi import Depends, FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.middleware.sessions import SessionMiddleware
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from auth import service as auth_service
 from auth.middleware import AuthMiddleware
+from auth.models import REQUESTER
+from auth.permissions import ROLE_ORDER, require_viewer
 from auth.router import router as auth_router
+from auth.session import ClockTolerantSessionMiddleware
 from camera.manager import manager as camera_manager
 from camera.router import router as camera_router
 from core.config import settings
 from core.database import SessionLocal, run_migrations
 from core.logging_config import configure_logging
+from core.security_headers import SecurityHeadersMiddleware
 from core.templates import templates
 from core.version import version_info
 from files.router import router as files_router
@@ -31,6 +36,7 @@ from printers.router import router as printers_router
 from queue_requests.router import router as requests_router
 from reports.router import router as reports_router
 from stats.router import router as stats_router
+from users.router import router as users_router
 
 logger = logging.getLogger(__name__)
 
@@ -82,11 +88,12 @@ app = FastAPI(title="PrintMe", lifespan=lifespan)
 # Middleware: last added is outermost (runs first).
 app.add_middleware(AuthMiddleware)  # inner — enforce auth
 app.add_middleware(
-    SessionMiddleware,               # outer — populate request.session
+    ClockTolerantSessionMiddleware,   # populate request.session
     secret_key=settings.secret_key,
     max_age=settings.session_max_age,
     https_only=settings.session_https_only,
 )
+app.add_middleware(SecurityHeadersMiddleware)  # outer — stamps every response
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
@@ -99,6 +106,33 @@ app.include_router(camera_router)
 app.include_router(stats_router)
 app.include_router(reports_router)
 app.include_router(requests_router)
+app.include_router(users_router)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def auth_aware_http_exception_handler(request: Request,
+                                            exc: StarletteHTTPException):
+    """Turn an auth failure on a page into a redirect.
+
+    APIs keep their JSON body so static/js/app.js error handling is unchanged.
+    This is presentation only — the dependencies already refused the request.
+    """
+    is_page = not request.url.path.startswith("/api/")
+    if is_page and exc.status_code == 401:
+        return RedirectResponse("/login", status_code=302)
+    if is_page and exc.status_code == 403:
+        role = getattr(request.state, "role", None)
+        if role not in ROLE_ORDER:
+            # An unrecognised role is refused everywhere, including "/" — if
+            # we sent it there like a known role it would 403 again and loop
+            # (ERR_TOO_MANY_REDIRECTS). Clear the stale session and send it to
+            # login instead.
+            request.session.clear()
+            return RedirectResponse("/login", status_code=302)
+        # Send them to the most capable page their role can actually load.
+        return RedirectResponse("/requests" if role == REQUESTER else "/",
+                                status_code=302)
+    return await http_exception_handler(request, exc)
 
 
 @app.get("/health")
@@ -106,7 +140,8 @@ def health():
     return {"status": "ok", **version_info()}
 
 
-@app.get("/", response_class=HTMLResponse)
+@app.get("/", response_class=HTMLResponse,
+         dependencies=[Depends(require_viewer)])
 def dashboard(request: Request):
     return templates.TemplateResponse(request, "dashboard.html", {})
 
@@ -120,4 +155,8 @@ if __name__ == "__main__":
         port=settings.app_port,
         reload=settings.debug,
         log_config=None,
+        # See core/config.py:forwarded_allow_ips. uvicorn's own default here
+        # is "127.0.0.1", which is wrong once a reverse proxy in a Docker
+        # bridge network sits in front of this process.
+        forwarded_allow_ips=settings.forwarded_allow_ips,
     )

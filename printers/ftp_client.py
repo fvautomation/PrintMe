@@ -10,6 +10,7 @@ import ftplib
 import logging
 import ssl
 
+from core.config import settings
 from printers.mqtt_client import insecure_tls_context
 
 logger = logging.getLogger(__name__)
@@ -43,14 +44,30 @@ class BambuFTP(ftplib.FTP_TLS):
 def _connect(ip: str, access_code: str, timeout: int = 30) -> BambuFTP:
     ftp = BambuFTP()
     ftp.timeout = timeout
-    ftp.connect(ip, 990)
+    ftp.connect(ip, settings.bambu_ftp_port)
     ftp.login("bblp", access_code)
     ftp.prot_p()
     return ftp
 
 
+def _check_remote_name(remote_name: str) -> None:
+    """Reject a remote name that would break out of its FTP command.
+
+    Names originate from user-supplied uploads. files.service sanitizes them on
+    the way in; this is the chokepoint check so any other caller can't
+    reintroduce CRLF command injection or a path escape.
+    """
+    if not remote_name or remote_name.strip() != remote_name:
+        raise ValueError(f"unsafe FTP remote name: {remote_name!r}")
+    if any(ch in remote_name for ch in ("\r", "\n", "/", "\\")):
+        raise ValueError(f"unsafe FTP remote name: {remote_name!r}")
+    if not all(ch.isprintable() for ch in remote_name):
+        raise ValueError(f"unsafe FTP remote name: {remote_name!r}")
+
+
 def upload(ip: str, access_code: str, local_path: str, remote_name: str) -> None:
     """Upload local_path to the SD card root as remote_name."""
+    _check_remote_name(remote_name)
     ftp = _connect(ip, access_code)
     try:
         with open(local_path, "rb") as fh:
@@ -75,6 +92,7 @@ def list_files(ip: str, access_code: str) -> list[str]:
 
 
 def delete(ip: str, access_code: str, remote_name: str) -> None:
+    _check_remote_name(remote_name)
     ftp = _connect(ip, access_code)
     try:
         ftp.delete(remote_name)

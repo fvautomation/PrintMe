@@ -25,6 +25,18 @@ class Settings(BaseSettings):
     app_host: str = "0.0.0.0"
     app_port: int = 8887
     debug: bool = False
+    # uvicorn only trusts X-Forwarded-Proto/X-Forwarded-For from these client
+    # IPs (passed straight through as `forwarded_allow_ips`; uvicorn's own
+    # default is "127.0.0.1"). Behind a reverse proxy (e.g. Caddy) running in
+    # a separate Docker network namespace, the proxy connects from its bridge
+    # IP, not 127.0.0.1 — left at the default, those headers are silently
+    # ignored, which has two consequences: request.url_for() and friends
+    # generate http:// URLs even though the client is on https://, and
+    # anything that throttles/keys by client IP (see auth/throttle.py) sees
+    # every request as coming from the proxy, collapsing per-IP limits into
+    # one global one. Set this to the proxy's address, or "*" when the app is
+    # reachable ONLY through that proxy (never exposed directly).
+    forwarded_allow_ips: str = "127.0.0.1"
 
     # --- Build provenance (baked into the image at build time; see Dockerfile).
     # In a bare dev checkout these stay "unknown" and core.version falls back to
@@ -35,25 +47,40 @@ class Settings(BaseSettings):
     # --- Sessions / auth ---
     secret_key: str = "change-me"
     session_max_age: int = 60 * 60 * 24 * 14  # 14 days
-    session_https_only: bool = False
+    # Secure by default so the session cookie always carries the `Secure`
+    # flag. Only set this false for local plain-HTTP development (e.g.
+    # `python main.py` on http://localhost) — a browser silently refuses to
+    # send a Secure cookie back over plain http, which makes login look like
+    # it silently failed. Any real deployment sits behind HTTPS (see Caddy
+    # notes in README.md) and must leave this true.
+    session_https_only: bool = True
 
     # --- Default admin (seeded on first boot) ---
     admin_username: str = "admin"
-    admin_password: str = "changeme"
+    # Left blank on purpose: a fixed default password is identical on every
+    # install. When empty (or still the literal "changeme" from an older
+    # .env), auth.service.seed_admin generates a random one instead and logs
+    # it once. Set this explicitly to pick your own.
+    admin_password: str = ""
 
     # --- Microsoft (Entra ID) OAuth login (#12) ---
     # Disabled until an Azure app registration is created and these are filled
-    # in. `ms_tenant_id` may be a tenant GUID or 'common'/'organizations'.
+    # in. `ms_tenant_id` MUST be your specific tenant GUID — 'common' /
+    # 'organizations' / 'consumers' are refused (see auth/oauth.py) because
+    # they'd let any Microsoft account in the world sign in.
     ms_oauth_enabled: bool = False
     ms_client_id: str = ""
     ms_client_secret: str = ""
-    ms_tenant_id: str = "common"
+    ms_tenant_id: str = ""
     # Absolute redirect/callback URL registered in Azure. If blank it's derived
     # from the incoming request (fine behind a single, stable hostname).
     ms_redirect_uri: str = ""
 
     # --- Storage ---
     storage_dir: Path = Path("./storage")
+    # Uploads larger than this are rejected with 413 before the whole file is
+    # held in memory (files/router.py reads in chunks and aborts early).
+    max_upload_mb: int = 200
 
     # --- Bambu LAN defaults ---
     bambu_mqtt_port: int = 8883
@@ -70,9 +97,12 @@ class Settings(BaseSettings):
     go2rtc_bin: Path | None = None
     ffmpeg_bin: Path | None = None
     go2rtc_config: Path | None = None
-    go2rtc_api: str = "127.0.0.1:1984"   # go2rtc API/UI bind (host:port)
-    # Port the browser uses to reach go2rtc (hostname is taken from the page URL)
-    go2rtc_public_port: int = 1984
+    # go2rtc API/UI bind (host:port). KEEP THIS ON LOOPBACK: go2rtc's generated
+    # config embeds each printer's LAN access code in its rtsps:// source URL and
+    # its API has no authentication, so a routable bind hands those credentials
+    # to anyone who can reach the port. The browser gets camera frames through
+    # the app's authenticated proxy instead (camera/router.py).
+    go2rtc_api: str = "127.0.0.1:1984"
 
     # --- Derived paths ---
     @property

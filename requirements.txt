@@ -1,31 +1,36 @@
+# Major versions are capped so a rebuild can't silently pull a breaking release:
+# the whole point of the build-provenance stamp (core/version.py) is knowing what
+# is running, and an unpinned tree makes the same commit build differently over
+# time. Run `pip freeze` into a lockfile if you need byte-exact reproducibility.
+
 # --- Web / ASGI ---
-fastapi
-uvicorn[standard]
-jinja2
-python-multipart          # form / file uploads
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1
+jinja2>=3.1,<4
+python-multipart>=0.0.9,<1    # form / file uploads
 
 # --- Data / config ---
-sqlalchemy>=2.0
-alembic
-pydantic-settings
-python-dotenv
+sqlalchemy>=2.0,<3
+alembic>=1.13,<2
+pydantic-settings>=2.4,<3
+python-dotenv>=1.0,<2
 
 # --- Auth / sessions ---
-itsdangerous              # signed session cookies (Starlette SessionMiddleware)
-authlib                   # OAuth (Microsoft/Entra ID login, #12)
+itsdangerous>=2.2,<3      # signed session cookies (Starlette SessionMiddleware)
+authlib>=1.3,<2           # OAuth (Microsoft/Entra ID login, #12)
 
 # --- Background / scheduling ---
-apscheduler
+apscheduler>=3.10,<4
 
 # --- Inter-service / outbound HTTP ---
-httpx
+httpx>=0.27,<1
 
 # --- Printer communication (LAN) ---
-paho-mqtt                 # MQTT client for per-printer telemetry + commands
+paho-mqtt>=2.1,<3        # MQTT client for per-printer telemetry + commands
 # Bambu comms are implemented directly on paho-mqtt + stdlib ftplib (proven in the
 # Phase 0 spike, incl. the FTPS session-reuse fix H2D requires). pybambu /
 # bambulabs_api are mined as protocol reference only — see docs/bambu-lan-protocol.md.
 
 # --- Tests ---
-pytest
-pytest-asyncio
+pytest>=8.0,<9
+pytest-asyncio>=0.23,<1

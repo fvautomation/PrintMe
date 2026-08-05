@@ -3,7 +3,9 @@
 {% block content %}
 <div class="page-head">
   <h1>Print queues &amp; jobs</h1>
+  {% if request.state.role in ('admin', 'operator') %}
   <button id="add-btn" class="btn">+ Add to queue</button>
+  {% endif %}
 </div>
 <div id="load-error" class="alert-error" style="display:none"></div>
 
@@ -94,6 +96,7 @@ select,input{background:var(--panel-2);color:var(--text);border:1px solid var(--
 
 {% block scripts %}
 <script>
+const CAN_OPERATE = {{ 'true' if request.state.role in ('admin', 'operator') else 'false' }};
 let printers=[], files=[], jobs=[];
 const ACTIVE=['starting','printing'];
 const fmtDate=s=>s?new Date(s).toLocaleString():'—';
@@ -103,7 +106,12 @@ async function loadAll(){
   // add-dialog's file list) frozen and empty with no visible reason.
   const err=document.getElementById('load-error');
   try{
-    [printers,files,jobs]=await Promise.all([api('/api/printers'),api('/api/files'),api('/api/jobs')]);
+    // /api/files is require_operator — a viewer would 403 forever on it, so
+    // only fetch it when it's actually needed (the add-to-queue dialog).
+    const calls=[api('/api/printers'),api('/api/jobs')];
+    if(CAN_OPERATE) calls.push(api('/api/files'));
+    const res=await Promise.all(calls);
+    printers=res[0]; jobs=res[1]; files=CAN_OPERATE?res[2]:[];
   }catch(e){
     err.textContent=`Could not load queues: ${e.message}. Retrying…`;
     err.style.display='block';
@@ -126,37 +134,39 @@ function render(){
     const el=document.createElement('div'); el.className='pq';
     el.innerHTML=`<div class="pq-head">
         <span class="dot ${s.online?'online':''}"></span>
-        <h3>${p.name}</h3><span class="muted">${s.online?(s.gcode_state||''):'offline'}</span>
+        <h3>${esc(p.name)}</h3><span class="muted">${esc(s.online?(s.gcode_state||''):'offline')}</span>
         <span class="spacer"></span>
-        <button class="btn sm start-next" ${(queue.length&&!active&&s.online)?'':'disabled'}>▶ Start next</button>
+        ${CAN_OPERATE ? `<button class="btn sm start-next" ${(queue.length&&!active&&s.online)?'':'disabled'}>▶ Start next</button>` : ''}
       </div>`;
     if(active){
       const pct=s.progress_pct??0;
       const ad=document.createElement('div'); ad.className='active';
-      ad.innerHTML=`<span class="badge ${active.status}">${active.status}</span>
+      ad.innerHTML=`<span class="badge ${esc(active.status)}">${esc(active.status)}</span>
         ${active.source==='external'?'<span class="badge external" title="Started outside PrintMe — being logged automatically">external</span>':''}
-        <span>${jobLabel(active)}</span>
-        <div class="progress-bar"><i style="width:${pct}%"></i></div>
-        <span class="muted">${pct}% · ${s.remaining_min??0}m</span>
-        <button class="btn sm danger cancel" data-id="${active.id}">Cancel</button>`;
+        <span>${esc(jobLabel(active))}</span>
+        <div class="progress-bar"><i style="width:${+pct}%"></i></div>
+        <span class="muted">${+pct}% · ${esc(s.remaining_min??0)}m</span>
+        ${CAN_OPERATE ? `<button class="btn sm danger cancel" data-id="${esc(active.id)}">Cancel</button>` : ''}`;
       el.appendChild(ad);
     }
     queue.forEach((j,i)=>{
       const r=document.createElement('div'); r.className='qrow';
       const miss=(j.ams_missing&&j.ams_missing.length)
-        ? `<span class="ams-warn" title="Not loaded in any AMS tray: ${j.ams_missing.join(', ')}">⚠ AMS</span>` : '';
+        ? `<span class="ams-warn" title="Not loaded in any AMS tray: ${esc(j.ams_missing.join(', '))}">⚠ AMS</span>` : '';
       r.innerHTML=`<span class="idx">${i+1}</span>
-        <span class="lbl">${j.part_name?j.part_name+' — ':''}${j.file_name} <span class="muted">×${j.quantity}, plate ${j.plate}</span>${miss}</span>
-        <button class="btn sm ghost up" data-id="${j.id}" ${i===0?'disabled':''}>▲</button>
-        <button class="btn sm ghost down" data-id="${j.id}" ${i===queue.length-1?'disabled':''}>▼</button>
-        <button class="btn sm start-one" data-id="${j.id}" ${(!active&&s.online)?'':'disabled'}>Start</button>
-        <button class="btn sm ghost del" data-id="${j.id}">✕</button>`;
+        <span class="lbl">${j.part_name?esc(j.part_name)+' — ':''}${esc(j.file_name)} <span class="muted">×${esc(j.quantity)}, plate ${esc(j.plate)}</span>${miss}</span>
+        ${CAN_OPERATE ? `
+        <button class="btn sm ghost up" data-id="${esc(j.id)}" ${i===0?'disabled':''}>▲</button>
+        <button class="btn sm ghost down" data-id="${esc(j.id)}" ${i===queue.length-1?'disabled':''}>▼</button>
+        <button class="btn sm start-one" data-id="${esc(j.id)}" ${(!active&&s.online)?'':'disabled'}>Start</button>
+        <button class="btn sm ghost del" data-id="${esc(j.id)}">✕</button>` : ''}`;
       el.appendChild(r);
     });
     if(!active&&!queue.length) el.insertAdjacentHTML('beforeend','<div class="muted">Queue empty.</div>');
     wrap.appendChild(el);
 
-    el.querySelector('.start-next').onclick=()=>act(`/api/printers/${p.id}/start-next`,'POST');
+    const startNext = el.querySelector('.start-next');
+    if (startNext) startNext.onclick=()=>act(`/api/printers/${p.id}/start-next`,'POST');
     el.querySelectorAll('.start-one').forEach(b=>b.onclick=()=>act(`/api/jobs/${b.dataset.id}/start`,'POST'));
     el.querySelectorAll('.cancel').forEach(b=>b.onclick=()=>{if(confirm('Cancel this print?'))act(`/api/jobs/${b.dataset.id}/cancel`,'POST');});
     el.querySelectorAll('.del').forEach(b=>b.onclick=()=>act(`/api/jobs/${b.dataset.id}`,'DELETE'));
@@ -180,15 +190,17 @@ function renderHistory(){
   for(const j of done){
     const ext=j.source==='external';
     hb.insertAdjacentHTML('beforeend',`<tr>
-      <td>${fmtDate(j.ended_at)}</td><td>${j.printer_name||j.printer_id}</td>
-      <td>${jobLabel(j)}</td>
+      <td>${esc(fmtDate(j.ended_at))}</td><td>${esc(j.printer_name||j.printer_id||'—')}</td>
+      <td>${esc(jobLabel(j))}</td>
       <td><span class="badge ${ext?'external':'queued'}" title="${ext?'Started on the printer / in Bambu Studio, logged automatically':'Queued and started in PrintMe'}">${ext?'external':'queue'}</span></td>
-      <td>${j.quantity||'—'}</td>
-      <td><button class="btn sm ghost fil ${j.filament_g!=null?'edited':''}" data-id="${j.id}"
-            title="${j.filament_g!=null?'Entered by hand — click to change':'Click to record the filament used'}">${fmtG(j.filament_used_g)}</button></td>
-      <td class="muted">${fmtDur(j.duration_s)}</td>
-      <td><span class="badge ${j.status}">${j.status}</span></td>
-      <td class="muted">${detailFor(j)}</td></tr>`);
+      <td>${esc(j.quantity||'—')}</td>
+      <td>${CAN_OPERATE
+            ? `<button class="btn sm ghost fil ${j.filament_g!=null?'edited':''}" data-id="${esc(j.id)}"
+                 title="${j.filament_g!=null?'Entered by hand — click to change':'Click to record the filament used'}">${esc(fmtG(j.filament_used_g))}</button>`
+            : esc(fmtG(j.filament_used_g))}</td>
+      <td class="muted">${esc(fmtDur(j.duration_s))}</td>
+      <td><span class="badge ${esc(j.status)}">${esc(j.status)}</span></td>
+      <td class="muted">${esc(detailFor(j))}</td></tr>`);
   }
   hb.querySelectorAll('.fil').forEach(b=>b.onclick=()=>editFilament(+b.dataset.id));
 }
@@ -229,15 +241,16 @@ function renderBacklog(){
   if(!items.length){ section.style.display='none'; bk.innerHTML=''; return; }
   section.style.display='';
   bk.innerHTML='';
-  const opts=printers.map(p=>`<option value="${p.id}">${p.name}</option>`).join('');
+  const opts=printers.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   items.forEach((j,i)=>{
     const r=document.createElement('div'); r.className='qrow';
     r.innerHTML=`<span class="idx">${i+1}</span>
-      <span class="lbl">${j.part_name?j.part_name+' — ':''}${j.file_name} <span class="muted">×${j.quantity}, plate ${j.plate}</span></span>
-      <select class="assign-sel" data-id="${j.id}" ${printers.length?'':'disabled'}>
+      <span class="lbl">${j.part_name?esc(j.part_name)+' — ':''}${esc(j.file_name)} <span class="muted">×${esc(j.quantity)}, plate ${esc(j.plate)}</span></span>
+      ${CAN_OPERATE ? `
+      <select class="assign-sel" data-id="${esc(j.id)}" ${printers.length?'':'disabled'}>
         <option value="">Assign to…</option>${opts}
       </select>
-      <button class="btn sm ghost del" data-id="${j.id}">✕</button>`;
+      <button class="btn sm ghost del" data-id="${esc(j.id)}">✕</button>` : ''}`;
     bk.appendChild(r);
   });
   bk.querySelectorAll('.assign-sel').forEach(s=>s.onchange=()=>{
@@ -271,13 +284,14 @@ async function move(pid,queue,id,dir){
 
 // Add dialog
 const dlg=document.getElementById('add-dialog');
-document.getElementById('add-btn').onclick=()=>{
+const addBtn = document.getElementById('add-btn');
+if (addBtn) addBtn.onclick=()=>{
   document.getElementById('sel-printer').innerHTML=
     '<option value="">— General queue —</option>'
-    +printers.map(p=>`<option value="${p.id}">${p.name}</option>`).join('');
+    +printers.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   document.getElementById('in-copies').value=1;
   const vf=files.filter(f=>f.verified);
-  document.getElementById('sel-file').innerHTML=vf.map(f=>`<option value="${f.id}" data-plate="${f.selected_plate}" data-qty="${f.quantity_per_print}">${f.original_filename}</option>`).join('');
+  document.getElementById('sel-file').innerHTML=vf.map(f=>`<option value="${esc(f.id)}" data-plate="${esc(f.selected_plate)}" data-qty="${esc(f.quantity_per_print)}">${esc(f.original_filename)}</option>`).join('');
   syncFileDefaults(); dlg.showModal();
 };
 document.getElementById('add-cancel').onclick=()=>dlg.close();
