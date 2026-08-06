@@ -38,6 +38,27 @@ services:
       # ignored: generated URLs come out http://, and the login throttle
       # (auth/throttle.py) sees every client as one shared IP.
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
+      # Microsoft (Entra ID) login. These MUST be listed here: .dockerignore
+      # keeps .env out of the image, so anything not substituted by compose
+      # simply never reaches the app -- setting them in .env alone would leave
+      # Entra silently disabled with nothing in the log to explain why.
+      # MS_TENANT_ID must be a real tenant GUID; 'common'/'organizations'/
+      # 'consumers' are refused (auth/oauth.py). Behind a proxy, set
+      # MS_REDIRECT_URI explicitly -- a derived one comes out http:// and Azure
+      # rejects that.
+      MS_OAUTH_ENABLED: ${MS_OAUTH_ENABLED:-false}
+      MS_CLIENT_ID: ${MS_CLIENT_ID:-}
+      MS_CLIENT_SECRET: ${MS_CLIENT_SECRET:-}
+      MS_TENANT_ID: ${MS_TENANT_ID:-}
+      MS_REDIRECT_URI: ${MS_REDIRECT_URI:-}
+      # Tunables that otherwise sit at their code defaults, unreachable here.
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-200}
+      TRACK_EXTERNAL_PRINTS: ${TRACK_EXTERNAL_PRINTS:-true}
+      CAMERA_ENABLED: ${CAMERA_ENABLED:-true}
+      # Bambu LAN ports. Standard for every current model, but a printer on a
+      # non-default port is otherwise unreachable with no way to say so.
+      BAMBU_MQTT_PORT: ${BAMBU_MQTT_PORT:-8883}
+      BAMBU_FTP_PORT: ${BAMBU_FTP_PORT:-990}
       DEBUG: ${DEBUG:-false}
       # STORAGE_DIR, GO2RTC_BIN/CONFIG/API, FFMPEG_BIN, APP_HOST/PORT are set in the image.
 
