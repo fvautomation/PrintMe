@@ -1,0 +1,68 @@
+# PrintMe CI/CD.
+#
+# Two stages. `test` runs anywhere (a docker-executor runner, or shared
+# runners). `deploy` must run ON the deployment host, because it drives the
+# local `docker compose` and the checkout that holds the host's .env — hence
+# the `xymon` tag and a shell executor. See README "Deploying".
+#
+# Nothing here holds a secret. SECRET_KEY, ADMIN_PASSWORD and the MS_* values
+# live only in /etc/docker-composefiles/printme/.env on the host, which is
+# gitignored and never touched by the pipeline.
+
+stages:
+  - test
+  - deploy
+
+# NOTE: this runs on a SHELL executor, which ignores `image:` — that key is
+# only honoured by the docker/kubernetes executors. So the container is invoked
+# explicitly. Running pip against the host's system Python instead would
+# pollute xymon and fail on PEP 668 (externally-managed-environment).
+#
+# The image matches the runtime (Dockerfile: python:3.14-slim) so a
+# version-specific breakage fails here rather than at deploy — the suite is
+# otherwise only ever exercised on 3.12 locally.
+test:
+  stage: test
+  tags:
+    - printme-runner
+  script:
+    # SESSION_HTTPS_ONLY=false: TestClient speaks plain http, and a
+    # browser-like cookiejar drops Secure cookies over it. conftest sets this
+    # too; passed here as well so a bare `pytest` behaves the same as locally.
+    - >
+      docker run --rm
+      -v "$CI_PROJECT_DIR":/app -w /app
+      -e SESSION_HTTPS_ONLY=false
+      python:3.14-slim
+      sh -c "pip install --quiet --no-cache-dir -r requirements.txt && python -m pytest -q"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+    - if: $CI_COMMIT_BRANCH == 'main'
+
+deploy:
+  stage: deploy
+  tags:
+    - printme-runner            # dedicated shell runner ON the deployment host
+  # The job operates on the host's long-lived checkout, not on a CI clone —
+  # that checkout is where .env lives. Cloning here would be wasted work and
+  # would tempt someone into deploying from the wrong directory.
+  variables:
+    GIT_STRATEGY: none
+  environment:
+    name: production
+    url: https://printme.devrygreenhouses.com
+  rules:
+    # Only main, and only after tests pass (stage ordering guarantees that).
+    - if: $CI_COMMIT_BRANCH == 'main'
+  script:
+    - cd /etc/docker-composefiles/printme
+    - git fetch origin
+    - git checkout main
+    - git pull --ff-only
+    # promote.py builds the image from COMMITTED state (git archive | docker
+    # build), stamps GIT_SHA/BUILD_TIME so /health and the page footer report
+    # the real commit instead of "unknown", recreates the container, then polls
+    # /health until it confirms that commit is the one running. It exits
+    # non-zero if the deploy did not actually take, so a silent no-op fails the
+    # pipeline instead of looking green.
+    - python3 promote.py

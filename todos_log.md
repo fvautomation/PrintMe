@@ -37,13 +37,34 @@ decision" as a one-liner.
      for an hour and compare the reconnect count.
   Effort: S, and only if it recurs.
 
-- **#12 (leftover) — Microsoft OAuth is wired but disabled.** The `queue_requests`
-  login flow and the authlib wiring are done and shipped; the switch is off because
-  the Azure side doesn't exist yet. **Blocked on you, not on code.**
-  Needed: create an Azure app registration, add the redirect URI, then set
+- **#12 / #25 (leftover) — Entra (Microsoft) sign-in is wired and hardened but
+  disabled.** The code side is finished: the `viewer` role, the per-route gate in
+  `auth/permissions.py`, `/users`, and the Entra hardening (a specific tenant GUID
+  is required — `common`/`organizations`/`consumers` are refused — and a first
+  sign-in always provisions a fresh least-privileged `requester` rather than
+  adopting a local account by matching email). The switch is off because the Azure
+  side doesn't exist yet. **Blocked on you, not on code.**
+  Needed: create an Azure app registration (Jason), add the redirect URI, then set
   `MS_CLIENT_ID` / `MS_CLIENT_SECRET` / `MS_TENANT_ID` / `MS_OAUTH_ENABLED=true`
   in `.env`. See `.env.example`. Until then local username/password login is the
   only path in.
+
+- **#32 — host clock instability.** The app is hardened against it; the WSL2 host
+  clock itself still needs repairing, which is outside this repo. Full detail in
+  `todos.md`.
+
+---
+
+## Numbering note (merge, 2026-08-06)
+
+Two branches independently claimed **#24–#31** while working in parallel: the
+part-folders / camera / printer-speed batch (which is baked into shipped code
+comments across `files/`, `camera/`, `printers/` and migrations
+`b7d1e4f60a3c` / `c8f2a5b7d941`) and, on the auth branch, the host-clock item
+filed as `#24`. The code-referenced numbers win, so the host-clock item is
+renumbered to **#32** and the counter set to 33. The auth work itself keeps the
+**#25** it was renumbered to on that branch. Same situation as the earlier
+batch-4 and 2026-08-05 collisions, resolved the same way.
 
 ---
 
@@ -89,8 +110,17 @@ actually hurting.
   own `clean_print_error` and re-reads state; nothing is stored on our side, so an HMS
   alert whose condition is still live reappears on the next report. A dismiss-forever
   control would hide a real fault, so per-alert dismissal was deliberately not built.
-- **No WebRTC live view** (#26). Would cut latency but needs the 8555 ports and a player
-  library; MJPEG over our own origin is the right trade for a chamber view on a LAN.
+- **No WebRTC live view** (#26). Would cut latency, but it needs go2rtc's signalling
+  websocket and its 8555 media port reachable from the browser — and go2rtc's API is
+  unauthenticated and its config carries every printer's LAN access code, which is
+  exactly the exposure that got closed. Restoring WebRTC means proxying that websocket
+  through the app; MJPEG over our own origin is the right trade for a chamber view.
+- **`viewer` narrows what the new role can do, not what the trusted roles can do**
+  (#25). Stopping `operator`/`admin` from starting a print remotely was discussed and
+  rejected — driving the fleet is the job those roles exist for.
+- **A first Entra sign-in never adopts an existing local account by email** (#25). An
+  email claim asserts identity, it doesn't prove it, so a new sign-in provisions a
+  fresh least-privileged `requester`; an admin links or promotes it from `/users`.
 - **`files.html` still uses the stacked-card table treatment rather than a bespoke
   card layout** (#9/#27). The responsive work is done and usable; a purpose-built card
   for the interactive row would be nicer, not necessary.

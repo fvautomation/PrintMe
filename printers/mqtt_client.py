@@ -22,6 +22,8 @@ from collections import deque
 
 import paho.mqtt.client as mqtt
 
+from core.config import settings
+
 logger = logging.getLogger(__name__)
 
 # One random token per *process*, mixed into every client id below.
@@ -104,7 +106,8 @@ class PrinterMQTTClient:
     # --- lifecycle ---------------------------------------------------------
     def start(self) -> None:
         try:
-            self._client.connect_async(self.ip, 8883, keepalive=30)
+            self._client.connect_async(self.ip, settings.bambu_mqtt_port,
+                                       keepalive=30)
             self._client.loop_start()
             logger.info("printer %s: MQTT loop started (%s)", self.printer_id, self.ip)
         except Exception as exc:  # noqa: BLE001

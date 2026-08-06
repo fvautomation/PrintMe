@@ -325,20 +325,54 @@ def printer_part_matrix(db: Session, start: date | None = None,
 
 def summary(db: Session, start: date | None = None,
             end: date | None = None) -> dict:
-    printers = printer_stats(db, start, end)
-    parts = part_stats(db, start, end)
+    """Fleet-wide totals, aggregated over the jobs table directly.
+
+    Deliberately NOT a sum of `printer_stats` rows: a job whose printer was
+    deleted keeps its history row with printer_id NULL (see
+    printers.service.delete), and a backlog job never had a printer at all.
+    Summing per-printer rows would silently drop both, which is exactly the
+    kind of vanishing total this module's no-separate-counters rule exists to
+    prevent.
+    """
+    lo, hi = window_bounds(start, end)
+    windowed = lo is not None or hi is not None
+
+    # Counts only — no need to build the full per-printer / per-part rows here.
+    n_printers = db.scalar(select(func.count()).select_from(Printer)) or 0
+
+    jobs = list(db.scalars(_scoped(select(Job), lo, hi)))
+    succ = [j for j in jobs if j.status == SUCCESS]
+    filament_g = 0.0
+    print_time_s = 0
+    for j in succ:
+        pf = db.get(PrintFile, j.file_id) if j.file_id else None
+        # Same rule as printer_stats: an explicit per-job override wins,
+        # otherwise the linked file's parsed weight (#22).
+        filament_g += effective_filament_g(j, pf)
+        print_time_s += _job_seconds(j, pf)
+
+    # All-time this is the size of the library — a part at zero is a real answer
+    # to "has this ever been printed?". In a window it's how many distinct parts
+    # saw activity, matching what part_stats lists (#31).
+    if windowed:
+        unique_parts = len({j.part_id for j in jobs if j.part_id is not None})
+    else:
+        unique_parts = db.scalar(select(func.count()).select_from(Part)) or 0
+
     return {
-        "printers": len(printers),
+        "printers": n_printers,
         "printers_online": None,  # filled by router (needs live manager)
-        "total_jobs": sum(p["total_jobs"] for p in printers),
-        "total_success": sum(p["success"] for p in printers),
-        "total_failed": sum(p["failed"] for p in printers),
-        "total_parts_produced": sum(p["parts_produced"] for p in printers),
-        "total_external": sum(p["external"] for p in printers),
-        "total_manual": sum(p["manual"] for p in printers),
-        "total_filament_g": round(sum(p["filament_g"] for p in printers), 1),
-        "total_print_hours": round(sum(p["print_hours"] for p in printers), 1),
-        # All-time this is the size of the library; in a window it's how many
-        # distinct parts saw activity (see part_stats).
-        "unique_parts": len(parts),
+        "total_jobs": len(jobs),
+        "total_success": len(succ),
+        "total_failed": sum(1 for j in jobs if j.status == FAILED),
+        "total_parts_produced": sum(j.quantity for j in succ),
+        # Counted over jobs, not summed from printer rows: an external print
+        # whose printer was later deleted keeps its history row (printer_id
+        # NULL) and must still be counted.
+        "total_external": sum(1 for j in jobs if j.source == SOURCE_EXTERNAL),
+        # Past prints typed into the log book after the fact (#31).
+        "total_manual": sum(1 for j in jobs if j.source == SOURCE_MANUAL),
+        "total_filament_g": round(filament_g, 1),
+        "total_print_hours": round(print_time_s / 3600, 1),
+        "unique_parts": unique_parts,
     }

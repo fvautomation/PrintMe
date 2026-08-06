@@ -27,11 +27,74 @@ copy .env.example .env          # then edit it (see below)
 
 Edit `.env`:
 - `SECRET_KEY` — `python -c "import secrets; print(secrets.token_hex(32))"`
-- `ADMIN_PASSWORD` — your login password (user is `admin`)
+- `ADMIN_PASSWORD` — your login password (user is `admin`). Leave it blank and
+  one is generated for you and printed once in the startup log — see
+  "Default admin password" below.
 - **`STORAGE_DIR`** — ⚠️ **must be OUTSIDE any cloud-synced folder** (OneDrive /
   Dropbox / Google Drive). Sync engines move/dehydrate files under the running
   app and can corrupt SQLite. Use e.g. `C:/Users/<you>/AppData/Local/PrintMe/storage`.
   The app logs a warning at startup if it detects a synced path.
+
+### Default admin password
+
+`ADMIN_PASSWORD` has no built-in default anymore — a fixed password shared by
+every install is worse than no default. If it's left blank (or still says the
+old `changeme` from a stale `.env`), a random one is generated with `secrets`
+and logged **once**, in a hard-to-miss banner, the first time the app boots
+with an empty users table:
+
+```
+==================================================================
+  No ADMIN_PASSWORD was configured (or it was left at the old
+  default "changeme"), so a random admin password was generated:
+
+      username: admin
+      password: <random>
+
+  This will NOT be shown again. ...
+==================================================================
+```
+
+Watch `docker logs` (or the console) on first boot and capture it, or just set
+`ADMIN_PASSWORD` yourself before the first run. This only ever runs while the
+users table is empty, so it never touches an existing install.
+
+## Roles
+
+Four roles, each a superset of the one below it. An admin assigns them from
+`/users`.
+
+| Capability | admin | operator | viewer | requester |
+| --- | :-: | :-: | :-: | :-: |
+| Submit part requests | yes | yes | yes | yes |
+| View dashboard / printers / queues / stats / camera | yes | yes | yes | — |
+| Approve or reject requests | yes | yes | — | — |
+| Upload files, edit parts, queue jobs, reorder | yes | yes | — | — |
+| **Start / cancel a print** | yes | yes | — | — |
+| Pause / resume / stop, transfer to SD | yes | yes | — | — |
+| Create / edit / delete printers | yes | — | — | — |
+| Manage users and roles | yes | — | — | — |
+
+`viewer` is for people who need to see the shop floor and request parts but must
+not drive the machines. `requester` sees only the request form.
+
+## Microsoft (Entra ID) login
+
+Set `MS_OAUTH_ENABLED=true`, `MS_CLIENT_ID`, `MS_CLIENT_SECRET`, and
+`MS_TENANT_ID` in `.env`, with a Web redirect URI of
+`<your-base-url>/auth/microsoft/callback` in the Azure app registration.
+Scopes: `openid email profile` — no group claims needed, since roles are
+assigned in-app.
+
+`MS_TENANT_ID` **must be your tenant GUID.** `common`, `organizations` and
+`consumers` are refused outright: they would let any Microsoft account in the
+world sign in.
+
+A first Entra sign-in always creates a **new** least-privileged `requester`
+account. It never adopts an existing local account by email — an email claim is
+an assertion of identity, not proof of it, and matching on it would let any
+account whose email equalled an admin's inherit that admin's role. To attach an
+Entra identity to an existing local account, use "Link Microsoft…" on `/users`.
 
 ## Run
 
@@ -41,6 +104,45 @@ Edit `.env`:
 
 Open http://localhost:8887 and log in (`admin` / your `ADMIN_PASSWORD`).
 Migrations run automatically on boot; the default admin is seeded on first start.
+
+⚠️ **Running locally over plain http (`python main.py` on `http://localhost`)
+you MUST set `SESSION_HTTPS_ONLY=false` in `.env`.** The session cookie is
+`Secure` by default (see below), and a browser silently refuses to send a
+`Secure` cookie back over plain http — login will appear to succeed (you get
+redirected) but every following page bounces you straight back to `/login`
+with no error. This has cost people an afternoon of debugging; if login looks
+like it's silently failing, check this first.
+
+## Deploying behind a reverse proxy (HTTPS)
+
+PrintMe is designed to sit behind a TLS-terminating reverse proxy (e.g.
+[Caddy](https://caddyserver.com/)) rather than terminate HTTPS itself. Two
+settings matter for that:
+
+- **`SESSION_HTTPS_ONLY`** — leave this at its default (`true`) in any real
+  deployment, so the session cookie carries the `Secure` flag. Only set it
+  `false` for local plain-HTTP dev (see above).
+- **`FORWARDED_ALLOW_IPS`** — uvicorn only trusts `X-Forwarded-Proto` /
+  `X-Forwarded-For` from the client IPs listed here (its own default, and
+  this app's default, is `127.0.0.1`). In Docker, a proxy on the bridge
+  network does NOT connect from `127.0.0.1`, so left at the default those
+  headers are silently ignored, with two consequences:
+  - `request.url_for()` and any absolutely-generated URL come out as
+    `http://…` even though the client is on `https://…`.
+  - Anything that keys or throttles by client IP (e.g. the login throttle,
+    `auth/throttle.py`) sees every request as coming from the proxy, which
+    collapses a per-IP limit into one shared global one.
+
+  Set it to the proxy's address, or `*` when the app is reachable **only**
+  through that proxy (never exposed directly on a routable interface).
+
+- **`MS_REDIRECT_URI`** — behind a proxy, set this explicitly to the public
+  `https://<your-domain>/auth/microsoft/callback` URL rather than leaving it
+  blank to be derived from the incoming request. Azure requires an exact
+  match against the registered redirect URI and rejects `http://` for
+  anything other than `localhost`; a derived URL behind a proxy that didn't
+  set `FORWARDED_ALLOW_IPS` would come out as `http://…` and Azure would
+  refuse it.
 
 ## Using it
 
@@ -115,13 +217,23 @@ Place both binaries in `<STORAGE_DIR>/../bin/` (i.e. `.../PrintMe/bin/`):
 `go2rtc.exe` and `ffmpeg.exe`. Overridable via `GO2RTC_BIN` / `FFMPEG_BIN` in
 `.env`.
 
-go2rtc listens on `:1984`, but **the browser never talks to it** — both the card
-snapshots and the live view are proxied through PrintMe's own port, so the app
-works over a single port (and over HTTPS, and on a phone). Each printer gets two
-go2rtc streams: `printer-N` (the raw H.264 restream) and `printer-N-mjpeg`, an
-ffmpeg transcode the live view plays in a plain `<img>`. The transcode only runs
-while someone is watching; `GO2RTC_MJPEG_ARGS` tunes its rate/size (default
+go2rtc listens on **loopback only** (`GO2RTC_API`, default `127.0.0.1:1984`) and
+must stay that way: its generated config embeds each printer's LAN access code in
+the `rtsps://bblp:<code>@…` source URL, and its API has no authentication. Both
+the card snapshots and the live view are proxied through PrintMe's own
+session-authenticated endpoints, so **the browser never talks to go2rtc** and the
+app works over a single port (and over HTTPS, and on a phone).
+
+Each printer gets two go2rtc streams: `printer-N` (the raw H.264 restream) and
+`printer-N-mjpeg`, an ffmpeg transcode the live view plays in a plain `<img>` at
+`/api/printers/{id}/camera/stream.mjpeg`. The transcode only runs while someone is
+watching; `GO2RTC_MJPEG_ARGS` tunes its rate/size (default
 `-r 6 -q:v 7 -vf scale=-2:720` ≈ 330 KB/s).
+
+MJPEG rather than WebRTC: WebRTC would need go2rtc's signalling websocket and
+media port reachable from the browser, which is what leaked the credentials.
+MJPEG costs more bandwidth and latency; restoring WebRTC would mean proxying
+go2rtc's websocket through the app.
 
 ## Moving to another host
 

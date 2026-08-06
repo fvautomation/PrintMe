@@ -267,6 +267,9 @@ def save_upload(db: Session, original_filename: str, data: bytes,
     lands on the same part instead of leaving a stray one behind.
     """
     settings.uploads_dir.mkdir(parents=True, exist_ok=True)
+    # The client-supplied filename becomes the printer's remote name, so it goes
+    # through the same sanitizer as a rename rather than being trusted as-is.
+    original_filename = normalize_filename(original_filename)
     sha = hashlib.sha256(data).hexdigest()
 
     # Dedupe: identical bytes already uploaded -> return the existing record.
@@ -311,6 +314,19 @@ def save_upload(db: Session, original_filename: str, data: bytes,
     return pf
 
 
+def _sanitize_stem(stem: str) -> str:
+    """Strip anything that must never reach the printer's FTP control channel.
+
+    The stored name is reused verbatim as the remote filename in
+    `STOR <remote_name>` (printers/ftp_client.upload), so an embedded CR/LF
+    would inject a second FTP command and a path separator would escape the SD
+    card root. Control characters go too — they have no place in a filename.
+    """
+    stem = stem.replace("\\", "/").split("/")[-1]
+    stem = "".join(ch for ch in stem if ch.isprintable())
+    return stem.strip(" .")
+
+
 def normalize_filename(name: str) -> str:
     """Keep the .gcode.3mf suffix — it's reused verbatim as the printer's remote
     filename, and Bambu firmware needs the extension. Blank falls back to a stem."""
@@ -322,7 +338,7 @@ def normalize_filename(name: str) -> str:
         stem = name[: -len(".3mf")]
     else:
         stem = name
-    stem = stem.strip() or "untitled"
+    stem = _sanitize_stem(stem) or "untitled"
     return f"{stem}.gcode.3mf"
 
 
@@ -366,6 +382,11 @@ def delete_file(db: Session, pf: PrintFile) -> None:
             db.delete(job)          # pending intent for a now-deleted file
         else:
             job.file_id = None      # keep the history row; clear the reference
+
+    # Flush the reference-clearing before deleting the parent: file_id is
+    # ON DELETE RESTRICT and the check is per statement, so the UPDATE/DELETE on
+    # jobs must reach SQLite ahead of the DELETE on print_files.
+    db.flush()
 
     try:
         stored_path(pf).unlink(missing_ok=True)

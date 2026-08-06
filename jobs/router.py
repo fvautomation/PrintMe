@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 
+from auth.permissions import require_operator, require_viewer
 from core.database import get_db
 from core.templates import templates
 from files.models import Part, PrintFile
@@ -56,13 +57,15 @@ def _enrich(db: Session, job: Job, status=_UNSET) -> JobRead:
 
 
 # --- HTML page ---
-@router.get("/jobs", response_class=HTMLResponse, include_in_schema=False)
+@router.get("/jobs", response_class=HTMLResponse, include_in_schema=False,
+            dependencies=[Depends(require_viewer)])
 def jobs_page(request: Request):
     return templates.TemplateResponse(request, "jobs.html", {})
 
 
 # --- API ---
-@router.get("/api/jobs", response_model=list[JobRead])
+@router.get("/api/jobs", response_model=list[JobRead],
+            dependencies=[Depends(require_viewer)])
 def api_list(printer_id: int | None = None, status: str | None = None,
              db: Session = Depends(get_db)):
     jobs = service.list_jobs(db, printer_id, status)
@@ -78,13 +81,15 @@ def api_list(printer_id: int | None = None, status: str | None = None,
     return [_enrich(db, j, _status_for(j.printer_id)) for j in jobs]
 
 
-@router.get("/api/jobs/backlog", response_model=list[JobRead])
+@router.get("/api/jobs/backlog", response_model=list[JobRead],
+            dependencies=[Depends(require_viewer)])
 def api_backlog(db: Session = Depends(get_db)):
     """The general queue — jobs not yet assigned to a printer (#13)."""
     return [_enrich(db, j) for j in service.backlog(db)]
 
 
-@router.post("/api/jobs", response_model=list[JobRead], status_code=201)
+@router.post("/api/jobs", response_model=list[JobRead], status_code=201,
+             dependencies=[Depends(require_operator)])
 def api_create(data: JobCreate, db: Session = Depends(get_db)):
     """Queue 1+ jobs. printer_id omitted => general backlog; copies => bulk (#16)."""
     try:
@@ -94,7 +99,8 @@ def api_create(data: JobCreate, db: Session = Depends(get_db)):
     return [_enrich(db, j) for j in jobs]
 
 
-@router.post("/api/jobs/{job_id}/assign", response_model=JobRead)
+@router.post("/api/jobs/{job_id}/assign", response_model=JobRead,
+             dependencies=[Depends(require_operator)])
 def api_assign(job_id: int, req: AssignRequest, db: Session = Depends(get_db)):
     job = service.get(db, job_id)
     if not job:
@@ -106,7 +112,8 @@ def api_assign(job_id: int, req: AssignRequest, db: Session = Depends(get_db)):
     return _enrich(db, job)
 
 
-@router.post("/api/jobs/manual", response_model=JobRead, status_code=201)
+@router.post("/api/jobs/manual", response_model=JobRead, status_code=201,
+             dependencies=[Depends(require_operator)])
 def api_log_past_print(data: ManualPrintCreate, db: Session = Depends(get_db)):
     """Log a print that already happened, so old production counts (#31)."""
     try:
@@ -121,7 +128,8 @@ def api_log_past_print(data: ManualPrintCreate, db: Session = Depends(get_db)):
     return _enrich(db, job)
 
 
-@router.get("/api/jobs/manual/guess", response_model=PartGuessRead)
+@router.get("/api/jobs/manual/guess", response_model=PartGuessRead,
+            dependencies=[Depends(require_operator)])
 def api_manual_guess(part_id: int, quantity: int = 1,
                      db: Session = Depends(get_db)):
     """Filament / time / material to prefill for a past print of this part.
@@ -134,7 +142,8 @@ def api_manual_guess(part_id: int, quantity: int = 1,
     return PartGuessRead(**service.guess_for_part(db, part_id, quantity)._asdict())
 
 
-@router.patch("/api/jobs/{job_id}", response_model=JobRead)
+@router.patch("/api/jobs/{job_id}", response_model=JobRead,
+              dependencies=[Depends(require_operator)])
 def api_update_log(job_id: int, req: JobLogUpdate, db: Session = Depends(get_db)):
     """Edit a print's log-book fields — filament grams, material and note (#22)."""
     job = service.get(db, job_id)
@@ -150,7 +159,8 @@ def api_update_log(job_id: int, req: JobLogUpdate, db: Session = Depends(get_db)
     return _enrich(db, job)
 
 
-@router.get("/api/jobs/{job_id}", response_model=JobRead)
+@router.get("/api/jobs/{job_id}", response_model=JobRead,
+            dependencies=[Depends(require_viewer)])
 def api_get(job_id: int, db: Session = Depends(get_db)):
     job = service.get(db, job_id)
     if not job:
@@ -168,7 +178,8 @@ def _ams_conflict(exc: AmsMappingError) -> HTTPException:
     })
 
 
-@router.post("/api/jobs/{job_id}/start", response_model=JobRead)
+@router.post("/api/jobs/{job_id}/start", response_model=JobRead,
+             dependencies=[Depends(require_operator)])
 def api_start(job_id: int, force: bool = False, db: Session = Depends(get_db)):
     job = service.get(db, job_id)
     if not job:
@@ -182,7 +193,8 @@ def api_start(job_id: int, force: bool = False, db: Session = Depends(get_db)):
     return _enrich(db, job)
 
 
-@router.post("/api/printers/{printer_id}/start-next", response_model=JobRead)
+@router.post("/api/printers/{printer_id}/start-next", response_model=JobRead,
+             dependencies=[Depends(require_operator)])
 def api_start_next(printer_id: int, force: bool = False,
                    db: Session = Depends(get_db)):
     try:
@@ -194,7 +206,8 @@ def api_start_next(printer_id: int, force: bool = False,
     return _enrich(db, job)
 
 
-@router.post("/api/jobs/{job_id}/cancel", response_model=JobRead)
+@router.post("/api/jobs/{job_id}/cancel", response_model=JobRead,
+             dependencies=[Depends(require_operator)])
 def api_cancel(job_id: int, db: Session = Depends(get_db)):
     job = service.get(db, job_id)
     if not job:
@@ -206,7 +219,8 @@ def api_cancel(job_id: int, db: Session = Depends(get_db)):
     return _enrich(db, job)
 
 
-@router.delete("/api/jobs/{job_id}", status_code=204)
+@router.delete("/api/jobs/{job_id}", status_code=204,
+               dependencies=[Depends(require_operator)])
 def api_delete(job_id: int, db: Session = Depends(get_db)):
     job = service.get(db, job_id)
     if not job:
@@ -217,7 +231,8 @@ def api_delete(job_id: int, db: Session = Depends(get_db)):
         raise HTTPException(409, str(exc))
 
 
-@router.post("/api/printers/{printer_id}/queue/reorder")
+@router.post("/api/printers/{printer_id}/queue/reorder",
+             dependencies=[Depends(require_operator)])
 def api_reorder(printer_id: int, req: ReorderRequest, db: Session = Depends(get_db)):
     service.reorder(db, printer_id, req.job_ids)
     return {"ok": True}

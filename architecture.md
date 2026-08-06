@@ -161,6 +161,47 @@ So every request: `SessionMiddleware` (decode signed cookie) → `AuthMiddleware
 
 ---
 
+## Authorization
+
+Two layers, each owning its rule exactly once:
+
+- **`AuthMiddleware`** answers *who are you*. It resolves the user from the
+  session's `user_id`, reads the live role from the DB, and puts `user_id` /
+  `role` / `username` on `request.state`. It makes no role→resource decisions.
+- **`Depends(require_role(...))`** answers *may you do this*, declared per
+  endpoint. `auth/permissions.py` holds the ordered hierarchy
+  (`requester < viewer < operator < admin`).
+
+Role never travels in the session cookie: a cookie value that must be
+authoritative is one that will go stale, and promotion has to take effect on the
+next request.
+
+Gating is declared **per endpoint** (`dependencies=[Depends(require_role(...))]`
+on each route), deliberately not at the router/`include_router` level: those
+dependencies always execute for every route in the router and can't be loosened
+for one path, and several routers here mix tiers (e.g. `/api/parts` is
+readable by `viewer` but writable only by `operator`).
+
+`tests/test_route_gating.py` walks the app's routes and fails if any lacks a
+gate, so a new endpoint cannot ship ungated. Add genuinely public paths to that
+test's `PUBLIC_PATHS`. The walk itself is asserted non-vacuous by
+`test_route_walk_is_not_vacuous`: FastAPI stopped flattening `include_router`'d
+routers into `app.routes`, so a naive `isinstance(r, APIRoute)` walk over
+`app.routes` now finds only 2 of the app's ~40 routes; the test pins a floor so
+a future FastAPI change that silently collapses the walk fails loudly instead
+of leaving the guard checking almost nothing.
+
+The HTML pages are empty shells — all data arrives over the JSON APIs, so the
+API gates are the security boundary and the page-level redirect (a 403 on a
+page becomes a redirect to somewhere the caller's role can load) is UX only,
+not protection.
+
+Role management itself (`/users`, admin-only) refuses two mutations to prevent
+an admin from locking the fleet out of admin access: removing the last active
+admin, and an admin changing their own role or disabling their own account.
+
+---
+
 ## Application Structure Pattern
 
 The codebase follows a consistent **feature-package** convention. Each feature
@@ -560,6 +601,46 @@ back onto it safely from outside the loop.
 Long-lived / chunked HTTP is done with Starlette's `StreamingResponse` driven by
 an async generator that `yield`s bytes and `await asyncio.sleep(...)` between
 chunks — used for continuous multipart streams and any push-style endpoint.
+
+The camera live view is the worked example: the sidecar's HTTP API is bound to
+**loopback only**, and the app re-streams it through a session-authenticated
+endpoint. The generator owns the upstream response and closes it in a `finally`,
+so a client disconnect tears down the upstream fetch too.
+
+**Rule of thumb:** if a sidecar's config holds credentials, or its API has no
+auth of its own, it binds loopback and the app proxies it. Publishing the
+sidecar's port would put those credentials on the network, bypassing the app's
+session auth entirely.
+
+---
+
+## Deleting Things That History Points At
+
+Stats are a live aggregation over the `jobs` table — there are no separate
+counters — so a job row is the durable audit record of production. Anything a
+job references therefore cannot be hard-deleted out from under it.
+
+Both deletable parents follow the same contract (`files.service.delete_file`,
+`printers.service.delete`):
+
+| Referencing job | What happens |
+| --- | --- |
+| ACTIVE (starting/printing) | blocks the delete (`*InUseError` → HTTP 409) |
+| QUEUED | deleted — it's only pending intent |
+| terminal (success/failed/cancelled) | **kept**, with its FK column set NULL |
+
+`quantity` and `part_id` are denormalized onto the job at creation, so the
+history row keeps its full stats value after the reference is cleared.
+
+The FKs are `ON DELETE RESTRICT`, deliberately **not** CASCADE: the service
+clears every reference before deleting, so RESTRICT never fires in normal
+operation — it exists so a forgotten reference errors loudly instead of silently
+destroying history. A NULL `printer_id` is consequently ambiguous by design
+(backlog job *or* retired printer) and is disambiguated by `status`.
+
+Corollary for aggregates: never compute a fleet total by summing per-printer
+rows — that silently drops both backlog jobs and history whose printer is gone.
+Aggregate over `jobs` directly (`stats.service.summary`).
 
 ---
 

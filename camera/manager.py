@@ -28,6 +28,20 @@ def stream_name(printer_id: int) -> str:
     return f"printer-{printer_id}"
 
 
+def api_host() -> str:
+    """host:port the *app* uses to reach go2rtc's API.
+
+    settings.go2rtc_api is a bind spec, so it may be a wildcard. Normalize any
+    wildcard to loopback: go2rtc is only ever reached from inside this process
+    (see camera/router.py — the browser never talks to it directly, because its
+    config holds the printers' access codes and its API has no auth).
+    """
+    host, _, port = settings.go2rtc_api.rpartition(":")
+    if host in ("", "0.0.0.0", "::", "[::]", "*"):
+        host = "127.0.0.1"
+    return f"{host}:{port}"
+
+
 def mjpeg_stream_name(printer_id: int) -> str:
     """Companion stream the live view watches (#26).
 
@@ -111,7 +125,7 @@ class CameraManager:
             ))
         lines = [
             "api:",
-            f"  listen: \"{_port(settings.go2rtc_api)}\"",
+            f"  listen: \"{_loopback_listen()}\"",
             "log:",
             "  level: warn",
             "ffmpeg:",
@@ -135,17 +149,21 @@ class CameraManager:
         return self._proc is not None and self._proc.poll() is None
 
     def mjpeg_url(self, printer_id: int) -> str:
-        """go2rtc's MJPEG endpoint for this printer. Internal only — the browser
-        reaches it through our own origin (see camera/router.py), so go2rtc's port
-        never has to be published or routable from the LAN."""
-        return (f"http://{settings.go2rtc_api}/api/stream.mjpeg"
+        """Upstream MJPEG stream URL for the authenticated proxy in the router.
+
+        Internal only — the browser reaches it through our own origin (see
+        camera/router.py), so go2rtc's port never has to be published. Points at
+        the transcoded companion stream, not the raw H.264 one, so a plain <img>
+        can render it at the tuned bitrate.
+        """
+        return (f"http://{api_host()}/api/stream.mjpeg"
                 f"?src={mjpeg_stream_name(printer_id)}")
 
     def snapshot(self, printer_id: int, timeout: float = 8.0) -> bytes | None:
         """Fetch a single JPEG frame from go2rtc (server-side proxy)."""
         if not self.is_running():
             return None
-        url = (f"http://{settings.go2rtc_api}/api/frame.jpeg"
+        url = (f"http://{api_host()}/api/frame.jpeg"
                f"?src={stream_name(printer_id)}")
         try:
             r = httpx.get(url, timeout=timeout)
@@ -156,9 +174,25 @@ class CameraManager:
         return None
 
 
-def _port(hostport: str) -> str:
-    # go2rtc's listen wants ":PORT" or "HOST:PORT"; keep as given.
-    return hostport if ":" in hostport else f":{hostport}"
+def _loopback_listen() -> str:
+    """settings.go2rtc_api, normalized for the config's `listen:` line so it
+    can never bind beyond loopback — a stale/operator-supplied routable value
+    (e.g. the previous release's documented "0.0.0.0:1984") would otherwise
+    silently re-expose go2rtc's unauthenticated API and every printer's LAN
+    access code (see the GO2RTC_API docstring in core/config.py). Mirrors
+    api_host()'s wildcard normalization; unlike api_host() (called on every
+    camera request) this logs when it had to override an operator's value, so
+    the reason a routable GO2RTC_API stopped working is visible.
+    """
+    host, _, port = settings.go2rtc_api.rpartition(":")
+    if host in ("", "0.0.0.0", "::", "[::]", "*"):
+        logger.warning(
+            "GO2RTC_API=%r would bind go2rtc's unauthenticated API (which "
+            "carries every printer's LAN access code) to all interfaces — "
+            "overriding to loopback (127.0.0.1). Update GO2RTC_API in .env "
+            "to silence this.", settings.go2rtc_api)
+        host = "127.0.0.1"
+    return f"{host}:{port}"
 
 
 manager = CameraManager()

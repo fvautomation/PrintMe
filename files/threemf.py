@@ -104,7 +104,11 @@ def parse_3mf(source: str | Path | bytes) -> ThreeMFInfo:
     except (zipfile.BadZipFile, FileNotFoundError, OSError) as exc:
         info.error = f"not a valid 3mf/zip: {exc}"
         return info
+    with zf:
+        return _parse_open_3mf(zf, info)
 
+
+def _parse_open_3mf(zf: zipfile.ZipFile, info: ThreeMFInfo) -> ThreeMFInfo:
     names = set(zf.namelist())
     if "Metadata/slice_info.config" not in names:
         info.error = "missing Metadata/slice_info.config (not a sliced Bambu 3mf?)"

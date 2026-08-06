@@ -3,7 +3,9 @@
 {% block content %}
 <div class="page-head">
   <h1>Printers</h1>
+  {% if request.state.role == 'admin' %}
   <button id="add-btn" class="btn">+ Add printer</button>
+  {% endif %}
 </div>
 
 <dialog id="add-dialog">
@@ -46,9 +48,9 @@
 <dialog id="cam-dialog">
   <div class="cam-modal">
     <div class="cam-modal-head"><b id="cam-title"></b><button id="cam-close" class="btn ghost sm">✕</button></div>
-    <!-- Plain <img> on our own origin: the MJPEG stream is proxied by the app,
-         so there's no second port for the browser to reach and no embedded
-         go2rtc page (#26). -->
+    <!-- Plain <img> on our own origin: the MJPEG stream is proxied behind the
+         session by camera/router.py, so there's no second port for the browser
+         to reach and no embedded go2rtc page (#26). -->
     <div class="cam-stage"><img id="cam-live" alt=""></div>
     <div id="cam-msg" class="muted"></div>
   </div>
@@ -60,8 +62,10 @@
       <span class="dot"></span>
       <span class="pname"></span>
       <span class="pmodel muted"></span>
+      {% if request.state.role == 'admin' %}
       <button class="rename btn ghost sm" title="Rename">✎</button>
       <button class="del btn ghost sm" title="Remove">✕</button>
+      {% endif %}
     </div>
     <div class="state-row"><span class="gstate badge"></span><span class="pip muted"></span><span class="plink muted"></span></div>
     <!-- Link health, kept out of .alerts on purpose: a flapping MQTT connection
@@ -70,13 +74,17 @@
     <div class="link-alert alert serious" hidden></div>
     <div class="alerts"></div>
     <!-- Outside .alerts on purpose: that container is rebuilt from scratch by the
-         2s status poll, which would wipe this button's click feedback mid-press. -->
+         2s status poll, which would wipe this button's click feedback mid-press.
+         Clearing is a printer command, so it sits behind the operator tier like
+         the other .controls buttons — a viewer sees the alert, not the button. -->
+    {% if request.state.role in ('admin', 'operator') %}
     <div class="alert-actions" hidden>
       <button class="btn sm ghost clear-btn"
               title="Sends the printer's &quot;Clear&quot; (clean_print_error) and re-reads its state. An alert whose cause is still present comes straight back.">
         ✓ Clear alerts
       </button>
     </div>
+    {% endif %}
     <div class="cam-wrap"><img class="cam" alt="" hidden><span class="cam-off muted">no camera</span></div>
     <div class="temps">
       <div><span class="muted">Nozzle</span><b class="noz"></b></div>
@@ -86,20 +94,30 @@
     <div class="progress-wrap"><div class="progress-bar"><i></i></div><span class="ptext muted"></span></div>
     <div class="ams-row"></div>
     <!-- Print speed (#28). Bambu has four discrete profiles, not a percentage, so
-         the control is a stepper through them rather than a slider. -->
+         the control is a stepper through them rather than a slider. The current
+         profile is read-only status, so everyone sees it; only an operator gets
+         the steppers. -->
     <div class="speed-row">
       <span class="muted">Speed</span>
+      {% if request.state.role in ('admin', 'operator') %}
       <button class="btn sm ghost spd" data-step="-1" title="Slower" disabled>−</button>
+      {% endif %}
       <b class="spd-name">—</b>
+      {% if request.state.role in ('admin', 'operator') %}
       <button class="btn sm ghost spd" data-step="1" title="Faster" disabled>+</button>
+      {% endif %}
       <span class="spd-mag muted"></span>
     </div>
     <div class="controls">
+      {% if request.state.role in ('admin', 'operator') %}
       <button class="btn sm act" data-act="resume">▶ Resume</button>
       <button class="btn sm act" data-act="pause">⏸ Pause</button>
       <button class="btn sm act danger" data-act="stop">⏹ Stop</button>
+      {% endif %}
       <button class="btn sm ghost cam-btn">📷 Live</button>
+      {% if request.state.role in ('admin', 'operator') %}
       <button class="btn sm ghost sync-btn" title="Refresh settings & loaded filaments">⟳ Sync</button>
+      {% endif %}
     </div>
   </div>
 </template>
@@ -151,6 +169,8 @@
 .cam-wrap .cam-off { position:absolute; font-size:12px; }
 .cam-modal { display:flex; flex-direction:column; gap:10px; }
 .cam-modal-head { display:flex; align-items:center; justify-content:space-between; }
+/* The generic dialog/input rules that used to live here are in app.css now —
+   one breakpoint to maintain instead of one per template (#27). */
 .cam-stage { width:min(80vw,900px); aspect-ratio:16/9; border-radius:8px; background:#000;
   display:grid; place-items:center; overflow:hidden; }
 #cam-live { width:100%; height:100%; object-fit:contain; }
@@ -170,24 +190,32 @@
 
 {% block scripts %}
 <script>
+const CAN_OPERATE = {{ 'true' if request.state.role in ('admin', 'operator') else 'false' }};
+const CAN_ADMIN = {{ 'true' if request.state.role == 'admin' else 'false' }};
 const grid = document.getElementById('printer-grid');
 const cards = new Map();
 
+// Validate strictly: this value lands in a `style="background:…"` attribute, so
+// anything that isn't a plain hex triplet must not be echoed back.
 function hexColor(c) {
   if (!c) return 'transparent';
-  const h = c.length >= 6 ? c.slice(0, 6) : c;
-  return '#' + h;
+  const h = String(c).replace(/^#/, '').slice(0, 6);
+  return /^[0-9a-fA-F]{6}$/.test(h) ? '#' + h : 'transparent';
 }
 
 function renderCard(p) {
   let el = cards.get(p.id);
   if (!el) {
     el = document.getElementById('card-tpl').content.firstElementChild.cloneNode(true);
-    el.querySelector('.del').onclick = () => removePrinter(p.id, p.name);
-    el.querySelector('.rename').onclick = () =>
+    const delBtn = el.querySelector('.del');
+    if (delBtn) delBtn.onclick = () => removePrinter(p.id, p.name);
+    const renameBtn = el.querySelector('.rename');
+    if (renameBtn) renameBtn.onclick = () =>
       openRename(p.id, el.querySelector('.pname').textContent);
-    el.querySelector('.sync-btn').onclick = (e) => syncPrinter(p.id, e.currentTarget);
-    el.querySelector('.clear-btn').onclick = (e) => clearAlerts(p.id, e.currentTarget);
+    const syncBtn = el.querySelector('.sync-btn');
+    if (syncBtn) syncBtn.onclick = (e) => syncPrinter(p.id, e.currentTarget);
+    const clearBtn = el.querySelector('.clear-btn');
+    if (clearBtn) clearBtn.onclick = (e) => clearAlerts(p.id, e.currentTarget);
     el.querySelectorAll('.act').forEach(b =>
       b.onclick = () => command(p.id, b.dataset.act));
     el.querySelectorAll('.spd').forEach(b =>
@@ -221,15 +249,15 @@ function renderCard(p) {
       const a = document.createElement('div');
       a.className = 'alert';
       a.innerHTML = `<span class="sev">error</span><span>Print fault</span>
-        <span class="acode">${s.print_error_text}</span>`;
+        <span class="acode">${esc(s.print_error_text)}</span>`;
       alerts.appendChild(a);
     }
     (s.hms || []).forEach(h => {
       const a = document.createElement('div');
       a.className = 'alert ' + (h.severity || 'common');
-      a.innerHTML = `<span class="sev">${h.severity}</span>
-        <span class="acode">${h.code}</span>
-        <a href="${h.url}" target="_blank" rel="noopener">details ↗</a>`;
+      a.innerHTML = `<span class="sev">${esc(h.severity)}</span>
+        <span class="acode">${esc(h.code)}</span>
+        <a href="${esc(h.url)}" target="_blank" rel="noopener">details ↗</a>`;
       alerts.appendChild(a);
     });
   }
@@ -240,7 +268,7 @@ function renderCard(p) {
   (s.ams || []).forEach(tr => {
     const d = document.createElement('span');
     d.className = 'tray';
-    d.innerHTML = `<span class="swatch" style="background:${hexColor(tr.color)}"></span>${tr.empty ? '—' : tr.type}`;
+    d.innerHTML = `<span class="swatch" style="background:${hexColor(tr.color)}"></span>${tr.empty ? '—' : esc(tr.type)}`;
     ams.appendChild(d);
   });
   // Thumbnail: kept on its own timer, never driven by the status poll (#26).
@@ -384,8 +412,9 @@ async function openCamera(p) {
   } catch (e) { msg.textContent = 'Camera error: ' + e.message; }
 }
 function closeCamera() {
-  const live = document.getElementById('cam-live');
-  live.removeAttribute('src');            // drops the stream connection
+  // Clearing src aborts the MJPEG request — otherwise the connection (and the
+  // upstream transcode) stays open after the dialog closes.
+  document.getElementById('cam-live').removeAttribute('src');
   document.getElementById('cam-dialog').close();
 }
 document.getElementById('cam-close').onclick = closeCamera;
@@ -477,7 +506,9 @@ document.getElementById('rename-form').addEventListener('submit', async (ev) => 
 // Add dialog
 const dialog = document.getElementById('add-dialog');
 const addForm = document.getElementById('add-form');
-document.getElementById('add-btn').onclick = () => {
+// Absent for anyone below admin — the button is gated out of the page.
+const addBtn = document.getElementById('add-btn');
+if (addBtn) addBtn.onclick = () => {
   // Open clean: a cancelled half-filled attempt shouldn't come back, and neither
   // should the error from the last failed one.
   addForm.reset();

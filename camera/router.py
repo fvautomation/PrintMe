@@ -1,3 +1,12 @@
+"""Camera endpoints.
+
+Every frame the browser sees is proxied through this router, never fetched from
+go2rtc directly. go2rtc's config embeds each printer's LAN access code in its
+`rtsps://bblp:<code>@…` source URL and its API has no authentication, so
+exposing that port to the network would hand out printer credentials to anyone
+who can reach it. Keeping it on loopback and proxying here means camera access
+rides the app's own session auth.
+"""
 from __future__ import annotations
 
 import logging
@@ -8,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.orm import Session
 
+from auth.permissions import require_viewer
 from camera.manager import manager, mjpeg_stream_name, rtsp_source, stream_name
 from core.database import get_db
 from printers import service as printer_service
@@ -17,7 +27,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.get("/api/printers/{printer_id}/camera")
+@router.get("/api/printers/{printer_id}/camera",
+            dependencies=[Depends(require_viewer)])
 def camera_info(printer_id: int, db: Session = Depends(get_db)):
     p = printer_service.get(db, printer_id)
     if not p:
@@ -27,13 +38,15 @@ def camera_info(printer_id: int, db: Session = Depends(get_db)):
         "available": has_rtsp and manager.is_running(),
         "stream": stream_name(printer_id),
         "mjpeg_stream": mjpeg_stream_name(printer_id),
-        # Same-origin path the live view plays — no go2rtc port in the browser.
+        # Same-origin, session-authenticated stream — see the module docstring.
+        # No go2rtc port in the browser.
         "url": f"/api/printers/{printer_id}/camera/stream.mjpeg",
         "reason": None if has_rtsp else f"{p.model} has no LAN RTSP stream",
     }
 
 
-@router.get("/api/printers/{printer_id}/camera/snapshot")
+@router.get("/api/printers/{printer_id}/camera/snapshot",
+            dependencies=[Depends(require_viewer)])
 def camera_snapshot(printer_id: int, db: Session = Depends(get_db)):
     if not printer_service.get(db, printer_id):
         raise HTTPException(404, "Printer not found")
@@ -44,7 +57,8 @@ def camera_snapshot(printer_id: int, db: Session = Depends(get_db)):
                     headers={"Cache-Control": "no-store"})
 
 
-@router.get("/api/printers/{printer_id}/camera/stream.mjpeg")
+@router.get("/api/printers/{printer_id}/camera/stream.mjpeg",
+            dependencies=[Depends(require_viewer)])
 async def camera_stream(printer_id: int, db: Session = Depends(get_db)):
     """Live view (#26): go2rtc's MJPEG stream, proxied through our own origin.
 

@@ -45,22 +45,26 @@ COPY . .
 # mounted as volumes at run time so data survives image rebuilds.
 #   /data              -> runtime_dir  (go2rtc.yaml written here at runtime)
 #   /data/storage      -> STORAGE_DIR  (app.db + uploads/)
+    # GO2RTC_API stays on LOOPBACK. go2rtc.yaml embeds each printer's LAN access
+    # code in its rtsps:// source URL and go2rtc's API has no auth, so publishing
+    # this port would leak printer credentials to the whole network. The browser
+    # reaches the camera through the app's authenticated proxy at
+    # /api/printers/{id}/camera/stream instead — see camera/router.py.
 ENV STORAGE_DIR=/data/storage \
     GO2RTC_BIN=/usr/local/bin/go2rtc \
     FFMPEG_BIN=/usr/bin/ffmpeg \
     GO2RTC_CONFIG=/data/go2rtc.yaml \
     APP_HOST=0.0.0.0 \
     APP_PORT=8887 \
-    GO2RTC_API=0.0.0.0:1984 \
+    GO2RTC_API=127.0.0.1:1984 \
     GIT_SHA=${GIT_SHA} \
     BUILD_TIME=${BUILD_TIME}
 RUN mkdir -p /data/storage
 
-# app (8887) is the only port the browser needs: snapshots AND the live MJPEG
-# stream are proxied through it (#26). go2rtc's own API/UI (1984) and its WebRTC
-# media ports (8555) are exposed for debugging and future WebRTC use only —
-# publishing them is optional.
-EXPOSE 8887 1984 8555/tcp 8555/udp
+# Only the app port is published. go2rtc listens on loopback and is reached
+# exclusively by this process (camera/router.py proxies it), so neither 1984 nor
+# the WebRTC media port is exposed to the network.
+EXPOSE 8887
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD python -c "import httpx,os; httpx.get(f'http://127.0.0.1:{os.environ[\"APP_PORT\"]}/health', timeout=3).raise_for_status()"

@@ -10,14 +10,19 @@
   <link rel="stylesheet" href="/static/css/app.css">
 </head>
 <body>
-  {% if request.session.get('user_id') %}
-  {# Nav is a list, not eight hand-written anchors: the active-page rule and the
-     role gate then only exist in one place (#27). #}
+  {% if request.state.user_id %}
+  {# Nav is a list, not a wall of hand-written anchors: the active-page rule and
+     the role gate then only exist in one place (#27). Tiers mirror
+     auth.permissions — viewer sees the read-only pages, operator adds Files,
+     admin adds Users, and everyone can reach Requests. #}
   {% set path = request.url.path %}
-  {% set staff = request.session.get('role') != 'requester' %}
-  {% set nav_items = ([('/', 'Dashboard'), ('/printers', 'Printers'), ('/files', 'Files'),
-                       ('/jobs', 'Jobs'), ('/stats', 'Stats'), ('/reports', 'Reports')] if staff else [])
-                     + [('/requests', 'Requests')] %}
+  {% set role = request.state.role %}
+  {% set nav_items = (([('/', 'Dashboard'), ('/printers', 'Printers'),
+                        ('/jobs', 'Jobs'), ('/stats', 'Stats'),
+                        ('/reports', 'Reports')] if role in ('admin', 'operator', 'viewer') else [])
+                      + ([('/files', 'Files')] if role in ('admin', 'operator') else [])
+                      + [('/requests', 'Requests')]
+                      + ([('/users', 'Users')] if role == 'admin' else [])) %}
   <nav class="topbar">
     <a class="brand" href="/">PrintMe</a>
     <input type="checkbox" id="nav-toggle" class="nav-toggle" hidden>
@@ -30,7 +35,7 @@
       {% endfor %}
     </div>
     <div class="nav-user">
-      <span>{{ request.session.get('username') }}</span>
+      <span>{{ request.state.username or '' }}</span>
       <a href="/logout">Logout</a>
     </div>
   </nav>
