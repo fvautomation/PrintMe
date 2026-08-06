@@ -496,10 +496,29 @@ document.getElementById('file-input').addEventListener('change', async (e) => {
     const fd = new FormData(); fd.append('file', file);
     try {
       const res = await fetch('/api/files/upload', {method:'POST', body:fd});
-      if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+      if (!res.ok) {
+        // The body is not necessarily JSON: a 413 or 502 raised by the reverse
+        // proxy in front of the app is an HTML page, and the old
+        // `(await res.json()).detail` threw a parse error *over* the status
+        // code — hiding the one number that says what went wrong.
+        const body = await res.text();
+        let detail = body;
+        try { detail = JSON.parse(body).detail || body; } catch {}
+        const err = new Error(`${res.status} ${String(detail).slice(0, 300) || res.statusText}`);
+        err.status = res.status;
+        throw err;
+      }
       const pf = await res.json();
       setStatus(pf.verified ? `✓ ${file.name} verified (${pf.total_objects} obj, ${pf.plate_count} plate(s))` : `⚠ ${file.name}: ${pf.verify_error}`);
-    } catch(err){ setStatus(`✗ ${file.name}: ${err.message}`); }
+    } catch(err){
+      setStatus(`✗ ${file.name}: ${err.message}`);
+      // Uploads are the one flow that cannot go through api() (multipart, not
+      // JSON), so it reports for itself — otherwise a failing upload on the
+      // server nobody can shell into leaves no trace anywhere. See /logs.
+      reportClientError(`Upload of ${file.name} failed: ${err.message}`,
+                        { level: (err.status && err.status < 500) ? 'WARNING' : 'ERROR',
+                          stack: err.stack });
+    }
   }
   e.target.value = '';
   loadAll();

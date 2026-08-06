@@ -193,6 +193,39 @@ settings matter for that:
    and a CSV export. Prints land in the period they finished in. The current
    report is in the page URL, so a report can be bookmarked or pasted to someone.
 
+## Logs (admin) — when something doesn't work on the server
+
+The production host is a server most people here have no shell on, so
+`docker logs printme` is not a debugging option for the person who actually hit
+the bug. **/logs** (admin-only, in the nav) is that view from inside the app:
+
+* **Health checks** first, because they explain the whole class of "this feature
+  is broken on the server but fine locally": the running version and commit, the
+  **schema revision the database is on vs. the one this code wants**, any table
+  or column the models expect and the DB doesn't have, whether `STORAGE_DIR` and
+  the uploads directory are actually writable, free space, and whether the log
+  capture itself is healthy. A deploy whose migrations never ran boots fine and
+  then 500s on every feature the missing revision added — this panel names that
+  in one line instead of leaving it to be inferred.
+* **Every error, stored.** WARNING and above from the app (with the traceback,
+  the request, and the user it happened to), *plus browser-side errors* — a JS
+  exception, a rejected promise, a failed API call — posted back by the page.
+  That last part is what makes "the upload button does nothing" visible at all;
+  half of those failures never reach the server to be logged. Identical records
+  inside a short window collapse into one row with a count, so one reconnect
+  storm can't bury the other three problems.
+* **The raw log file** (`<STORAGE_DIR>/logs/printme.log`, rotated) is readable
+  from the same page. It carries INFO-level context — what the app was doing
+  just *before* the error — and it is what you read when the database is the
+  broken thing, including a boot that died in the migrations.
+* **Download .txt** dumps the current filter for pasting into a bug report.
+  **Clear stored** wipes the table for a clean baseline before reproducing
+  something; it deliberately leaves the file on disk alone.
+
+Errors keep going to stdout exactly as before, so nothing changes for whoever
+*does* have the host. Retention and levels are tunable — see `LOG_*` in
+`.env.example`.
+
 ## Printer connection
 
 Each printer holds one MQTT connection, reconnected automatically. A reconnect
@@ -271,9 +304,11 @@ host's first boot — the usual path, and the archive is the rollback point if a
 migration goes wrong. Check what's pending before you start:
 `docker compose run --rm printme alembic current` vs `alembic heads`.
 
-Not included, deliberately: `go2rtc.yaml` (regenerated on boot) and the app's
-stdout logs (they live in Docker's log driver; the print history you care about
-is rows in `app.db`, which does travel).
+Not included, deliberately: `go2rtc.yaml` (regenerated on boot), the app's stdout
+logs (they live in Docker's log driver) and `storage/logs/printme.log` (rotating,
+and superseded by the next boot). The print history you care about is rows in
+`app.db`, which does travel — and so does the stored error log behind /logs,
+since that is a table in the same file.
 
 ## Tests
 
@@ -292,6 +327,7 @@ files/             .3mf parse/verify, Part + PrintFile, upload/transfer
 jobs/              queue + lifecycle, JobMonitor (success/fail + external-print logging),
                    hand-logged past prints
 camera/            go2rtc subprocess manager + snapshot proxy
+logs/              error capture (DB + rotating file), browser error ingest, /logs diagnostics
 stats/             aggregation over the jobs table (all-time or a date range) + parts x printer
 reports/           windowed/bucketed version of the same aggregation + CSV
 docs/              bambu-lan-protocol.md (H2D-verified MQTT/FTP/RTSP reference)

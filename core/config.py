@@ -82,6 +82,29 @@ class Settings(BaseSettings):
     # held in memory (files/router.py reads in chunks and aborts early).
     max_upload_mb: int = 200
 
+    # --- Logging / the in-app error log (/logs) ---
+    # This app is deployed to a host its users have no shell on, so errors have
+    # to be readable from inside the app itself. See logs/__init__.py.
+    # Level at and above which records are stored in the database. INFO makes
+    # the page a firehose; DEBUG is for a specific hunt and will churn rows.
+    log_capture_level: str = "WARNING"
+    # Rotating full-detail file under <storage_dir>/logs. Independent of the
+    # DB copy on purpose: it is what you read when the DB is the broken thing.
+    log_file_max_mb: int = 5
+    log_file_backups: int = 3
+    # Bounds on the stored table. It shares the SQLite file with the fleet's
+    # real data, so an unbounded error log is a way to fill the volume.
+    log_retention_days: int = 14
+    log_max_rows: int = 5000
+    # Identical records arriving within this window become one row with a
+    # count, instead of burying every other problem. 0 disables collapsing.
+    log_dedupe_window_s: int = 60
+    # Browser-side errors (window.onerror, rejected promises, failed API calls)
+    # POSTed back by static/js/app.js. This is how a control that does nothing
+    # when clicked becomes visible at all; turn it off to stop accepting them.
+    log_client_reports: bool = True
+    log_client_rate_per_min: int = 60
+
     # --- Bambu LAN defaults ---
     bambu_mqtt_port: int = 8883
     bambu_ftp_port: int = 990
@@ -128,6 +151,14 @@ class Settings(BaseSettings):
     @property
     def uploads_dir(self) -> Path:
         return self.storage_dir / "uploads"
+
+    @property
+    def log_dir(self) -> Path:
+        return self.storage_dir / "logs"
+
+    @property
+    def log_file(self) -> Path:
+        return self.log_dir / "printme.log"
 
     @property
     def runtime_dir(self) -> Path:

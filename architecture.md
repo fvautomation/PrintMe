@@ -128,6 +128,19 @@ yet (`not logging.getLogger().handlers`), which is true for the Alembic CLI and
 false for the embedded call. Any future in-process use of a library that reads a
 logging config file needs the same guard.
 
+### Step 1 before step 3, and the boot records that fall between them
+
+Step 1 also attaches the handler that stores WARNING-and-up in the `log_entries`
+table (see *Observability* below) — before step 3 has created that table. Rather
+than start capturing later and lose the boot window (which includes a failure
+*in* the migration, and the one-time generated admin password), the handler
+queues records and the writer thread waits for `log_capture.db_ready()`, called
+immediately after `run_migrations()`. Records emitted before the schema existed
+are written the moment it does.
+
+The rotating file handler is attached in step 1 too, and needs no such gate — it
+is the copy that survives a boot which never reaches step 3 at all.
+
 Entry point:
 
 ```python
@@ -146,12 +159,20 @@ The Docker image `CMD` is simply `python main.py`.
 Middleware is added in FastAPI so the **last added is outermost** (runs first):
 
 ```python
-app.add_middleware(AuthMiddleware)          # inner — checks session, redirects to /login
+app.add_middleware(RequestContextMiddleware) # innermost — tags log records with this request
+app.add_middleware(AuthMiddleware)          # checks session, redirects to /login
 app.add_middleware(SessionMiddleware, ...)  # outer — must run first to populate request.session
 ```
 
 So every request: `SessionMiddleware` (decode signed cookie) → `AuthMiddleware`
-(enforce auth / redirect) → route handler.
+(enforce auth / redirect) → `RequestContextMiddleware` → route handler.
+
+`RequestContextMiddleware` is added **first** on purpose, which makes it the
+innermost layer: it reads `request.state.username`, which `AuthMiddleware` has
+only just resolved. It puts method/path/user in a `ContextVar` so any log record
+emitted while serving the request can be stored with it, without threading a
+request object through every service — and it logs unhandled exceptions there,
+which is the only place they are still holdable together with their context.
 
 - Session cookie is signed (`SECRET_KEY`), has a max age, and an
   `https_only` flag driven by config.
@@ -516,6 +537,11 @@ or the property lazy-loads once per part.
   run automatically at startup — never `create_all()`.
 - `get_db()` is a FastAPI dependency yielding a session with guaranteed
   rollback-on-error and close.
+- One table is explicitly **bounded**: `log_entries` (see *Observability*) is
+  pruned to `LOG_RETENTION_DAYS` / `LOG_MAX_ROWS` by the writer thread. It shares
+  this file with the fleet's real data, so an unbounded diagnostic log would be a
+  way to run the volume out of space — and a render loop can produce a lot of
+  rows in an afternoon.
 
 ---
 
@@ -593,6 +619,65 @@ Three distinct mechanisms, used for different needs:
 Threads that need to run async coroutines (e.g. the ones the worker triggers)
 are handed the main event loop reference during startup so they can schedule work
 back onto it safely from outside the loop.
+
+---
+
+## Observability: the log has to reach the person who hit the bug
+
+The production host is a server the users have no shell on. `docker logs` is
+therefore not a debugging channel for anyone except whoever administers the box,
+and "a feature is broken on the server" arrives as a sentence with no evidence
+attached. `logs/` exists to close that gap. Three destinations, deliberately
+independent so a failure in one still leaves evidence in another:
+
+| destination | level | survives | read by |
+|---|---|---|---|
+| stdout | root level | container lifetime | whoever has the host |
+| `<storage>/logs/printme.log`, rotating | root level (INFO up) | restarts | `/logs` → *Raw log file* |
+| `log_entries` table | `LOG_CAPTURE_LEVEL` (WARNING) | restores, it's in `app.db` | `/logs` main table |
+
+Design constraints, in priority order — this code runs *inside every failure path
+in the app*, so its own failure modes matter more than its completeness:
+
+1. **It cannot raise.** A throwing handler turns one bug into two and hides the
+   second (logging swallows handler exceptions).
+2. **It cannot block a request.** Records go through a bounded queue to a daemon
+   writer thread. Inline writes would be worse than slow: SQLite serialises
+   writers, so a warning logged inside a request's own write transaction would
+   wait on a lock its own connection holds, until the 30s busy timeout.
+3. **It cannot recurse.** Records from `logs.capture` are never captured, so a
+   failure to store a log line cannot generate another log line to store.
+
+Dropping a record is always preferable to violating any of those — and nothing is
+truly lost, because stdout and the file already have it.
+
+Two further properties are what make the page readable rather than merely
+complete:
+
+- **Rows are problems, not occurrences.** Identical records inside
+  `LOG_DEDUPE_WINDOW_S` collapse into one row with a `count`. The fingerprint is
+  taken over the *formatted* message, not the `%s` template: collapsing
+  "printer 3 unreachable" into "printer 4 unreachable" would hide half the fleet
+  behind one row, while a reconnect storm still collapses to one line.
+- **Browser errors are first-class.** A JS exception, a rejected promise or a
+  failed `api()` call never reaches the server on its own, and that is exactly
+  the population behind "the button does nothing". `static/js/app.js` posts them
+  to `POST /api/logs/client` (requester-and-up — the page that broke usually
+  broke for someone who is not an admin), capped per page load, rate-limited
+  per process, and de-duplicated like everything else.
+
+Reading the log is admin-only: entries carry tracebacks, file paths and other
+users' request paths.
+
+**The diagnostics panel** answers the question the error log cannot: *is the
+running process the code and schema I think it is?* Version and commit, the DB's
+Alembic revision vs. this code's head, any table/column the models expect and the
+DB lacks, whether the storage and upload directories are genuinely writable
+(attempted, not `os.access`), free space, and the capture pipeline's own counters.
+It exists because of a specific failure shape: an image that builds, deploys and
+boots perfectly onto a database the migrations never reached, where every feature
+the missing revision added answers 500 on a column that isn't there — and nothing
+anywhere else in the UI says so.
 
 ---
 

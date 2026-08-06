@@ -154,6 +154,20 @@ MATRIX += [
     ("GET", "/api/jobs/manual/guess", OPERATOR),
 ]
 
+# The in-app error log (/logs). Reading it is admin-only — entries carry
+# tracebacks and other users' request paths — but *reporting* a browser error is
+# open to every signed-in role, which is the whole point: the page that broke
+# usually broke for someone who is not an admin.
+MATRIX += [
+    ("GET", "/logs", ADMIN),
+    ("GET", "/api/logs", ADMIN),
+    ("DELETE", "/api/logs", ADMIN),
+    ("GET", "/api/logs/diagnostics", ADMIN),
+    ("GET", "/api/logs/file", ADMIN),
+    ("GET", "/api/logs/export.txt", ADMIN),
+    ("POST", "/api/logs/client", REQUESTER),
+]
+
 MATRIX += [
     ("GET", "/users", ADMIN),
     ("GET", "/api/users", ADMIN),

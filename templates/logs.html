@@ -1,0 +1,319 @@
+{% extends "base.html" %}
+{% block title %}Logs — PrintMe{% endblock %}
+{% block content %}
+{# The page that exists because the deployment host has no shell on it: every
+   error the app records, plus the handful of environment checks you would
+   otherwise SSH in to run. See logs/__init__.py. #}
+<div class="page-head">
+  <h1>Logs</h1>
+  <div class="head-actions">
+    <label class="inline-chk"><input type="checkbox" id="auto-refresh" checked> Auto-refresh</label>
+    <button id="refresh-btn" class="btn sm ghost">Refresh</button>
+    <a id="download-link" class="btn sm ghost" href="/api/logs/export.txt">Download .txt</a>
+    <button id="clear-btn" class="btn sm danger">Clear stored</button>
+  </div>
+</div>
+
+<div class="tiles" id="tiles"></div>
+
+<div class="panel">
+  <div class="panel-head">
+    <h2>Health checks</h2>
+    <span class="muted" id="diag-stamp"></span>
+  </div>
+  <div id="diag" class="checks muted">Loading…</div>
+</div>
+
+<div class="panel filters">
+  <label>Level
+    <select id="f-level">
+      <option value="ERROR">Errors only</option>
+      <option value="WARNING" selected>Warnings and up</option>
+      <option value="INFO">Info and up</option>
+      <option value="">Everything stored</option>
+    </select>
+  </label>
+  <label>From
+    <select id="f-source">
+      <option value="">App and browser</option>
+      <option value="server">App (server)</option>
+      <option value="client">Browser (client)</option>
+    </select>
+  </label>
+  <label>Window
+    <select id="f-hours">
+      <option value="1">Last hour</option>
+      <option value="24" selected>Last 24 hours</option>
+      <option value="168">Last 7 days</option>
+      <option value="">Everything kept</option>
+    </select>
+  </label>
+  <label class="grow">Search
+    <input id="f-search" placeholder="message, logger, path or traceback…">
+  </label>
+</div>
+
+<div id="status" class="muted"></div>
+
+<div class="tbl-wrap">
+<table class="tbl">
+  <thead><tr><th>Last seen</th><th>Level</th><th>Seen</th><th>Where</th>
+    <th>What happened</th></tr></thead>
+  <tbody id="log-body"></tbody>
+</table>
+</div>
+
+<div class="panel">
+  <div class="panel-head">
+    <h2>Raw log file</h2>
+    <span class="muted">INFO-level detail, straight off disk — readable even when
+      the database is the broken thing</span>
+  </div>
+  <div class="file-actions">
+    <button id="file-btn" class="btn sm ghost">Load last 200 lines</button>
+    <span id="file-meta" class="muted"></span>
+  </div>
+  <pre id="file-tail" class="raw" hidden></pre>
+</div>
+
+<style>
+.head-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.inline-chk{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--muted)}
+.panel-head{display:flex;gap:10px;align-items:baseline;justify-content:space-between;flex-wrap:wrap}
+.panel-head h2{margin:0 0 8px;font-size:15px}
+.filters{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end}
+.filters label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted)}
+.filters label.grow{flex:1;min-width:200px}
+.checks{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:6px 18px;font-size:13px}
+.check{display:flex;gap:8px;align-items:baseline}
+.check .k{color:var(--muted);min-width:120px}
+.check .v{word-break:break-word}
+.check .v.mono,.raw{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.nowrap{white-space:nowrap}
+.lvl{font-size:11px;font-weight:700;letter-spacing:.03em}
+.lvl.ERROR,.lvl.CRITICAL{color:#fca5a5}
+.lvl.WARNING{color:#fde047}
+.lvl.INFO,.lvl.DEBUG{color:var(--muted)}
+.msg{cursor:pointer}
+.msg .txt{white-space:pre-wrap;word-break:break-word}
+.msg .meta{color:var(--muted);font-size:12px;margin-top:3px}
+.tb{white-space:pre-wrap;word-break:break-word;font-size:12px;margin:0;padding:8px 10px;
+    background:var(--panel-2);border-radius:8px;
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.raw{max-height:420px;overflow:auto;font-size:12px;white-space:pre;
+     background:var(--panel-2);border-radius:8px;padding:10px;margin-top:10px}
+.file-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.expander{color:var(--muted);font-size:11px}
+</style>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const REFRESH_MS = 15000;
+let timer = null;
+let searchTimer = null;
+
+function el(id){ return document.getElementById(id); }
+function setStatus(t){ el('status').textContent = t; }
+
+function query(){
+  const p = new URLSearchParams();
+  p.set('min_level', el('f-level').value);
+  if (el('f-source').value) p.set('source', el('f-source').value);
+  if (el('f-hours').value) p.set('hours', el('f-hours').value);
+  if (el('f-search').value.trim()) p.set('search', el('f-search').value.trim());
+  return p;
+}
+
+// --- entries ---------------------------------------------------------------
+function localTime(iso){
+  // Stored naive (server-local) — render it back as-is rather than letting the
+  // browser re-interpret it as UTC and shift every timestamp.
+  return String(iso).replace('T', ' ').slice(0, 19);
+}
+
+function render(data){
+  const body = el('log-body');
+  body.innerHTML = '';
+  if (!data.entries.length) {
+    body.innerHTML = `<tr><td colspan="5" class="muted">Nothing recorded for this filter.
+      That is the good outcome — widen the window or level if you expected something.</td></tr>`;
+    return;
+  }
+  for (const e of data.entries) {
+    const tr = document.createElement('tr');
+    const where = e.source === 'client'
+      ? `browser${e.path ? ' · ' + esc(e.path) : ''}`
+      : esc(e.logger);
+    const bits = [];
+    if (e.location && e.source !== 'client') bits.push(esc(e.location));
+    if (e.method && e.path) bits.push(`${esc(e.method)} ${esc(e.path)}`);
+    if (e.username) bits.push('user ' + esc(e.username));
+    if (e.count > 1) bits.push(`first seen ${esc(localTime(e.created_at))}`);
+    if (e.user_agent) bits.push(esc(e.user_agent));
+    tr.innerHTML = `
+      <td class="nowrap">${esc(localTime(e.last_seen))}</td>
+      <td><span class="lvl ${esc(e.level)}">${esc(e.level)}</span></td>
+      <td>${e.count > 1 ? '×' + esc(e.count) : ''}</td>
+      <td class="muted">${where}</td>
+      <td class="msg">
+        <div class="txt">${esc(e.message)}</div>
+        ${bits.length ? `<div class="meta">${bits.join(' · ')}</div>` : ''}
+        ${e.traceback ? '<div class="expander">▸ traceback</div>' : ''}
+      </td>`;
+    body.appendChild(tr);
+
+    if (e.traceback) {
+      const tbRow = document.createElement('tr');
+      tbRow.hidden = true;
+      tbRow.innerHTML = `<td colspan="5"><pre class="tb">${esc(e.traceback)}</pre></td>`;
+      body.appendChild(tbRow);
+      const exp = tr.querySelector('.expander');
+      tr.querySelector('.msg').onclick = () => {
+        tbRow.hidden = !tbRow.hidden;
+        exp.textContent = (tbRow.hidden ? '▸' : '▾') + ' traceback';
+      };
+    }
+  }
+}
+
+async function loadEntries(){
+  const p = query();
+  el('download-link').href = '/api/logs/export.txt?' + p.toString();
+  const data = await api('/api/logs?' + p.toString());
+  render(data);
+  const shown = data.entries.length;
+  setStatus(`${shown} row${shown === 1 ? '' : 's'}`
+    + (data.truncated ? ' (capped — narrow the filter to see older ones)' : '')
+    + ` · ${data.total_rows} stored in total`);
+  return data;
+}
+
+// --- diagnostics -----------------------------------------------------------
+function badge(ok, okText, badText){
+  return ok ? `<span class="badge ok">${esc(okText)}</span>`
+            : `<span class="badge bad">${esc(badText)}</span>`;
+}
+function bytes(n){
+  if (n === null || n === undefined) return '—';
+  const u = ['B','KB','MB','GB','TB'];
+  let i = 0, v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v < 10 && i ? v.toFixed(1) : Math.round(v)} ${u[i]}`;
+}
+function check(k, v){ return `<div class="check"><span class="k">${esc(k)}</span>
+  <span class="v">${v}</span></div>`; }
+
+function renderDiag(d){
+  const s = d.schema, st = d.storage, c = d.capture, lf = d.log_file;
+  const rows = [];
+
+  rows.push(check('Running', `<span class="mono">v${esc(d.app.version)} · ${esc(d.app.git_sha)}</span>
+    <span class="muted">built ${esc(d.app.build_time)}</span>`));
+
+  // The failure this panel is really here for: an image that deployed and
+  // booted fine, on a database the migrations never reached — every feature
+  // added by the missing revision 500s on a column that is not there.
+  if (s.error) {
+    rows.push(check('Schema', `<span class="badge bad">unknown</span>
+      <span class="muted mono">${esc(s.error)}</span>`));
+  } else {
+    rows.push(check('Schema', `${badge(s.up_to_date, 'up to date', 'BEHIND')}
+      <span class="muted mono">at ${esc(s.current)}${s.up_to_date ? '' : ' → wants ' + esc(s.head)}</span>`));
+  }
+  if (s.missing_tables && s.missing_tables.length)
+    rows.push(check('Missing tables', `<span class="mono">${esc(s.missing_tables.join(', '))}</span>`));
+  if (s.missing_columns && s.missing_columns.length)
+    rows.push(check('Missing columns', `<span class="mono">${esc(s.missing_columns.join(', '))}</span>`));
+
+  rows.push(check('Storage', `${badge(st.storage_writable, 'writable', 'NOT WRITABLE')}
+    <span class="muted mono">${esc(st.storage_dir)}</span>`));
+  rows.push(check('Uploads', `${badge(st.uploads_writable, 'writable', 'NOT WRITABLE')}
+    <span class="muted mono">${esc(st.uploads_dir)}</span>`));
+  rows.push(check('Database', `<span class="mono">${esc(bytes(st.db_size_bytes))}</span>
+    <span class="muted">${esc(bytes(st.free_bytes))} free on the volume</span>`));
+
+  rows.push(check('Capture', `${badge(c.installed && c.writer_alive && !c.write_failures,
+      'healthy', c.installed ? 'degraded' : 'not installed')}
+    <span class="muted">${esc(c.level || '—')} and up · ${esc(c.written)} stored ·
+      ${esc(c.collapsed)} collapsed · ${esc(c.queued)} queued${
+      c.dropped ? ' · ' + esc(c.dropped) + ' dropped' : ''}${
+      c.write_failures ? ' · ' + esc(c.write_failures) + ' write failures' : ''}</span>`));
+  if (c.last_error)
+    rows.push(check('Capture error', `<span class="mono">${esc(c.last_error)}</span>`));
+
+  rows.push(check('Log file', `${badge(lf.exists, bytes(lf.size_bytes), 'missing')}
+    <span class="muted mono">${esc(lf.path)}</span>`));
+
+  el('diag').innerHTML = rows.join('');
+  el('diag').classList.remove('muted');
+  el('diag-stamp').textContent = 'as of ' + localTime(d.app.now);
+
+  const c24 = d.counts.last_24h || {};
+  const errors = (c24.ERROR || 0) + (c24.CRITICAL || 0);
+  const tiles = [
+    ['Errors (24h)', errors, errors ? '' : 'accent'],
+    ['Warnings (24h)', c24.WARNING || 0, ''],
+    ['Rows stored', d.counts.rows, ''],
+    ['Newest', d.counts.newest ? localTime(d.counts.newest) : '—', ''],
+  ];
+  el('tiles').innerHTML = tiles.map(([label, value, cls]) =>
+    `<div class="tile"><div class="v ${cls}">${esc(value)}</div>
+      <div class="l">${esc(label)}</div></div>`).join('');
+}
+
+async function loadDiag(){
+  try { renderDiag(await api('/api/logs/diagnostics')); }
+  catch (e) { el('diag').textContent = 'Could not load health checks: ' + e.message; }
+}
+
+// --- raw file --------------------------------------------------------------
+el('file-btn').onclick = async () => {
+  el('file-btn').disabled = true;
+  try {
+    const d = await api('/api/logs/file?lines=200');
+    el('file-tail').hidden = false;
+    el('file-tail').textContent = d.text || d.error || '(empty)';
+    el('file-meta').textContent = d.exists
+      ? `${d.path} · ${bytes(d.size_bytes)}` : d.path + ' · not present';
+    el('file-tail').scrollTop = el('file-tail').scrollHeight;
+  } catch (e) { el('file-meta').textContent = 'Failed: ' + e.message; }
+  finally { el('file-btn').disabled = false; }
+};
+
+// --- refresh loop ----------------------------------------------------------
+async function reload(){
+  try { await Promise.all([loadEntries(), loadDiag()]); }
+  catch (e) { setStatus('Could not load the log: ' + e.message); }
+}
+
+function schedule(){
+  if (timer) clearInterval(timer);
+  timer = el('auto-refresh').checked
+    ? setInterval(() => { if (!document.hidden) reload(); }, REFRESH_MS) : null;
+}
+
+el('refresh-btn').onclick = reload;
+el('auto-refresh').onchange = schedule;
+for (const id of ['f-level', 'f-source', 'f-hours']) el(id).onchange = reload;
+el('f-search').oninput = () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(loadEntries, 300);
+};
+
+el('clear-btn').onclick = async () => {
+  if (!confirm('Delete every stored log entry?\n\n'
+      + 'The rotating log file on disk is NOT touched, so recent detail '
+      + 'survives. Useful for taking a clean baseline before reproducing '
+      + 'a bug.')) return;
+  try {
+    const r = await api('/api/logs', { method: 'DELETE' });
+    setStatus(`Cleared ${r.deleted} entr${r.deleted === 1 ? 'y' : 'ies'}.`);
+    reload();
+  } catch (e) { setStatus('Could not clear: ' + e.message); }
+};
+
+reload();
+schedule();
+</script>
+{% endblock %}

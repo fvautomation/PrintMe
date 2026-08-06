@@ -54,6 +54,12 @@ services:
       # Tunables that otherwise sit at their code defaults, unreachable here.
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-200}
       TRACK_EXTERNAL_PRINTS: ${TRACK_EXTERNAL_PRINTS:-true}
+      # The /logs page. Listed here because this is the deployment nobody has a
+      # shell on -- tuning the error log from the host's .env is the point.
+      LOG_CAPTURE_LEVEL: ${LOG_CAPTURE_LEVEL:-WARNING}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-14}
+      LOG_MAX_ROWS: ${LOG_MAX_ROWS:-5000}
+      LOG_CLIENT_REPORTS: ${LOG_CLIENT_REPORTS:-true}
       CAMERA_ENABLED: ${CAMERA_ENABLED:-true}
       # Bambu LAN ports. Standard for every current model, but a printer on a
       # non-default port is otherwise unreachable with no way to say so.

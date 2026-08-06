@@ -22,7 +22,7 @@
                         ('/reports', 'Reports')] if role in ('admin', 'operator', 'viewer') else [])
                       + ([('/files', 'Files')] if role in ('admin', 'operator') else [])
                       + [('/requests', 'Requests')]
-                      + ([('/users', 'Users')] if role == 'admin' else [])) %}
+                      + ([('/users', 'Users'), ('/logs', 'Logs')] if role == 'admin' else [])) %}
   <nav class="topbar">
     <a class="brand" href="/">PrintMe</a>
     <input type="checkbox" id="nav-toggle" class="nav-toggle" hidden>

@@ -28,6 +28,7 @@ import auth.models            # noqa: E402,F401
 import printers.models        # noqa: E402,F401
 import files.models           # noqa: E402,F401
 import jobs.models            # noqa: E402,F401
+import logs.models            # noqa: E402,F401
 import queue_requests.models  # noqa: E402,F401
 from auth import service as auth_service  # noqa: E402
 from main import app  # noqa: E402

@@ -31,6 +31,9 @@ from core.version import version_info
 from files.router import router as files_router
 from jobs.monitor import monitor as job_monitor
 from jobs.router import router as jobs_router
+from logs.capture import capture as log_capture
+from logs.context import RequestContextMiddleware
+from logs.router import router as logs_router
 from printers.manager import manager as printer_manager
 from printers.router import router as printers_router
 from queue_requests.router import router as requests_router
@@ -62,6 +65,9 @@ async def lifespan(app: FastAPI):
 
     # 3. DB migrations
     run_migrations()
+    # Only now does log_entries certainly exist: release the queued boot
+    # records to the writer thread (see logs/capture.py).
+    log_capture.db_ready()
 
     # 4/5. Seed default admin + built-in records
     with SessionLocal() as db:
@@ -81,12 +87,18 @@ async def lifespan(app: FastAPI):
     job_monitor.stop()
     printer_manager.stop()
     logger.info("Shutting down PrintMe.")
+    # Last: anything the components said on their way down is worth storing.
+    log_capture.stop()
 
 
 app = FastAPI(title="PrintMe", lifespan=lifespan)
 
 # Middleware: last added is outermost (runs first).
-app.add_middleware(AuthMiddleware)  # inner — enforce auth
+# RequestContextMiddleware is added first, making it the innermost layer: it
+# runs after AuthMiddleware has resolved who the caller is, so a stored log
+# record can name the user and the request that produced it.
+app.add_middleware(RequestContextMiddleware)
+app.add_middleware(AuthMiddleware)  # enforce auth
 app.add_middleware(
     ClockTolerantSessionMiddleware,   # populate request.session
     secret_key=settings.secret_key,
@@ -107,6 +119,7 @@ app.include_router(stats_router)
 app.include_router(reports_router)
 app.include_router(requests_router)
 app.include_router(users_router)
+app.include_router(logs_router)
 
 
 @app.exception_handler(StarletteHTTPException)
