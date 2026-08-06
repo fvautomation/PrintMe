@@ -21,8 +21,17 @@ import queue_requests.models  # noqa: F401,E402
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.db_url)
 
-if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+# Only apply alembic.ini's logging config when alembic is driven from the CLI.
+# Run in-process from the app's lifespan (core.database.run_migrations, which
+# sets configure_logger=False), this call used to silence the whole app:
+# logging.config.fileConfig defaults to disable_existing_loggers=True, so every
+# logger created at import time — main, auth.service, printers.manager,
+# jobs.monitor — was disabled the moment migrations ran on boot. The app kept
+# working and stopped saying anything, including the one-time generated admin
+# password and every subsequent warning.
+if (config.config_file_name is not None
+        and config.attributes.get("configure_logger", True)):
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 
