@@ -61,5 +61,9 @@ def run_migrations() -> None:
     settings.storage_dir.mkdir(parents=True, exist_ok=True)
     cfg = Config("alembic.ini")
     cfg.set_main_option("sqlalchemy.url", settings.db_url)
+    # Leave the app's logging alone — see the note in alembic/env.py. Without
+    # this, alembic's fileConfig() disabled every logger that already existed,
+    # and the app ran silently from boot onwards.
+    cfg.attributes["configure_logger"] = False
     logger.info("Running database migrations (alembic upgrade head)...")
     command.upgrade(cfg, "head")
