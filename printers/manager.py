@@ -10,7 +10,9 @@ import threading
 
 from sqlalchemy import select
 
+from core.config import settings
 from core.database import SessionLocal
+from printers import speed as speed_profiles
 from printers.models import Printer
 from printers.mqtt_client import PrinterMQTTClient
 from printers.schemas import PrinterStatus
@@ -84,7 +86,14 @@ class PrinterManager:
         client = self._clients.get(printer_id)
         if client is None:
             return PrinterStatus(printer_id=printer_id, online=False)
-        return parse_status(printer_id, client.snapshot(), online=client.connected)
+        # is_online, not client.connected: a reconnect in flight is not the printer
+        # going away, and every consumer of this (the cards, the JobMonitor) was
+        # treating it as if it were (#29).
+        return parse_status(
+            printer_id, client.snapshot(),
+            online=client.is_online(settings.printer_offline_grace),
+            link=client.link_info(),
+        )
 
     def get_client(self, printer_id: int) -> PrinterMQTTClient | None:
         return self._clients.get(printer_id)
@@ -98,8 +107,45 @@ class PrinterManager:
             "resume": client.resume,
             "stop": client.stop_print,
             "pushall": client.request_pushall,
+            "clear_errors": client.clean_print_error,
         }.get(action)
-        return bool(fn and fn())
+        if not (fn and fn()):
+            return False
+        if action == "clear_errors":
+            # Follow with a full push: clearing is only half the job if the UI
+            # keeps rendering the alert until the printer next volunteers its
+            # error fields. The full snapshot also drops stale `hms` entries,
+            # since it replaces the cache rather than merging (#30).
+            client.request_pushall()
+        return True
+
+    def set_speed(self, printer_id: int, *, level: int | None = None,
+                  step: int | None = None) -> int | None:
+        """Apply a speed profile, absolutely (`level`) or relatively (`step`).
+
+        Returns the level actually sent, or None if it couldn't be: no client, or
+        a `step` on a printer that hasn't reported its current level yet. The
+        relative case is resolved here rather than in the browser so it always
+        steps from live telemetry — the card's displayed value can be a poll old,
+        and two quick clicks would otherwise both step from the same stale number.
+        """
+        client = self._clients.get(printer_id)
+        if client is None:
+            return None
+        if level is None:
+            current = speed_profiles.level_of(client.snapshot())
+            if current is None:
+                return None
+            level = speed_profiles.clamp(current + (step or 0))
+        if not speed_profiles.is_valid(level):
+            return None
+        if not client.set_speed(level):
+            return None
+        # Same reasoning as clear_errors: ask for a full snapshot so the new
+        # `spd_lvl` shows up on the next poll instead of whenever the printer next
+        # volunteers it, which is what makes the button feel like it did something.
+        client.request_pushall()
+        return level
 
 
 # Module-global singleton.

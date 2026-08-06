@@ -4,18 +4,52 @@ One instance per printer, owned by PrinterManager. Paho runs its own network
 thread (loop_start) — that IS the daemon thread from architecture.md's background
 model. Maintains a merged live-state snapshot (reports are deltas) behind a lock,
 auto-discovers the serial from the report topic, and sends control commands.
+
+It also keeps a little **link history** (#29) — reconnect count, last disconnect
+reason, when the last report landed. The socket being up is not the same question
+as "is the printer there", and answering the first when asked the second is what
+made a healthy-but-reconnecting printer strobe ONLINE/OFFLINE in the UI.
 """
 from __future__ import annotations
 
 import json
 import logging
+import secrets
 import ssl
 import threading
 import time
+from collections import deque
 
 import paho.mqtt.client as mqtt
 
 logger = logging.getLogger(__name__)
+
+# One random token per *process*, mixed into every client id below.
+#
+# MQTT brokers evict an existing session when a new connection presents the same
+# client id. With a fixed id, two PrintMe processes pointed at one printer — a
+# container plus a dev run, an old container that has not exited, two hosts —
+# knock each other off forever: connect, a few seconds, disconnect, reconnect,
+# repeat, which is exactly the flicker reported in #29. Unique ids let them
+# coexist (the printer's broker is happy to have several subscribers).
+_INSTANCE_TOKEN = secrets.token_hex(3)
+
+# A link that drops this many times inside the window is *flapping* — not a
+# one-off blip but a standing fault worth naming in the log and on the card.
+FLAP_WINDOW_S = 300.0
+FLAP_THRESHOLD = 3
+
+
+def is_full_push(report: dict) -> bool:
+    """True for pushall's full-snapshot reply — `push_status` with `msg` 0.
+
+    Bambu marks incremental reports `msg: 1` and the complete state `msg: 0`.
+    The `command` check is not redundant: command acknowledgements
+    (`{"print": {"command": "pause", "result": "success", ...}}`) also arrive
+    under `print` and carry no `msg` at all, so a looser "isn't a delta" test
+    would match an ACK and wipe the whole cache.
+    """
+    return report.get("command") == "push_status" and str(report.get("msg", "")) == "0"
 
 
 def insecure_tls_context() -> ssl.SSLContext:
@@ -48,9 +82,17 @@ class PrinterMQTTClient:
         self.last_report_at: float | None = None
         self.last_error: str | None = None
 
+        # --- link history (#29) ---
+        self.ever_connected = False          # gates the offline grace window
+        self.connected_at: float | None = None
+        self.reconnects = 0                  # successful connects after the first
+        self.last_disconnect_at: float | None = None
+        self.last_disconnect_reason: str | None = None
+        self._disconnects: deque[float] = deque(maxlen=64)
+
         self._client = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2,
-            client_id=f"printme-{printer_id}",
+            client_id=f"printme-{printer_id}-{_INSTANCE_TOKEN}",
         )
         self._client.username_pw_set("bblp", access_code)
         self._client.tls_set_context(insecure_tls_context())
@@ -70,9 +112,17 @@ class PrinterMQTTClient:
             logger.warning("printer %s: MQTT start failed: %r", self.printer_id, exc)
 
     def stop(self) -> None:
+        # disconnect() BEFORE loop_stop(): the network thread is what actually
+        # writes the DISCONNECT packet, so stopping it first leaves the printer
+        # holding a session that only expires on keepalive timeout. A replacement
+        # client (sync() after an IP/access-code edit) then races the zombie for
+        # the same printer — another way to manufacture the #29 flicker.
+        try:
+            self._client.disconnect()
+        except Exception:  # noqa: BLE001
+            pass
         try:
             self._client.loop_stop()
-            self._client.disconnect()
         except Exception:  # noqa: BLE001
             pass
 
@@ -83,17 +133,48 @@ class PrinterMQTTClient:
             logger.warning("printer %s: %s", self.printer_id, self.last_error)
             return
         self.connected = True
+        self.connected_at = time.time()
         self.last_error = None
+        reconnect = self.ever_connected
+        if reconnect:
+            self.reconnects += 1
+        self.ever_connected = True
         # Subscribe by wildcard so we discover the serial even if unset.
         client.subscribe("device/+/report")
         if self.serial:
             self.request_pushall()
-        logger.info("printer %s: MQTT connected", self.printer_id)
+        if reconnect:
+            logger.info("printer %s: MQTT reconnected (#%s)",
+                        self.printer_id, self.reconnects)
+        else:
+            logger.info("printer %s: MQTT connected", self.printer_id)
 
     def _on_disconnect(self, client, userdata, disconnect_flags, reason_code,
                        properties=None):
+        was_connected = self.connected
         self.connected = False
-        logger.info("printer %s: MQTT disconnected (%s)", self.printer_id, reason_code)
+        # A CONNACK refusal (bad access code) also lands here, with no session to
+        # have lost. Counting it as a drop would arm the offline grace window for a
+        # printer we never reached, i.e. report a misconfigured printer as online.
+        if not was_connected:
+            return
+        now = time.time()
+        uptime = now - self.connected_at if self.connected_at else 0.0
+        self.last_disconnect_at = now
+        self.last_disconnect_reason = str(reason_code)
+        self._disconnects.append(now)
+        # WARNING, not INFO: an established link dropping is not routine, and this
+        # line plus the count below is the whole diagnostic trail for #29.
+        logger.warning("printer %s: MQTT disconnected after %.0fs (%s)",
+                       self.printer_id, uptime, reason_code)
+        recent = self.recent_disconnects(now=now)
+        if recent >= FLAP_THRESHOLD:
+            logger.warning(
+                "printer %s: MQTT link flapping — %s drops in %.0f min, last "
+                "session lasted %.0fs (%s). Usual causes: a second PrintMe "
+                "instance on the same printer, or the printer's broker stalling "
+                "under load (camera/FTP).",
+                self.printer_id, recent, FLAP_WINDOW_S / 60, uptime, reason_code)
 
     def _on_message(self, client, userdata, msg):
         parts = msg.topic.split("/")
@@ -109,8 +190,19 @@ class PrinterMQTTClient:
         except (ValueError, UnicodeDecodeError):
             return
         if "print" in payload and isinstance(payload["print"], dict):
+            report = payload["print"]
             with self._lock:
-                self._state.update(payload["print"])
+                # A full snapshot REPLACES the cache; deltas merge into it.
+                # Merging a full push would be wrong in one direction that
+                # matters: dict.update() adds and overwrites but can never
+                # remove, so any key the printer has since dropped -- an `hms`
+                # alert cleared on the touchscreen -- would live in our snapshot
+                # forever and keep showing as an active alert (#30). Replacing on
+                # pushall is what makes Sync a genuine re-read of printer state.
+                if is_full_push(report):
+                    self._state = dict(report)
+                else:
+                    self._state.update(report)
                 snapshot = dict(self._state)
             self.last_report_at = time.time()
             if self._on_state:
@@ -144,6 +236,18 @@ class PrinterMQTTClient:
     def stop_print(self) -> bool:
         return self._publish({"print": {"sequence_id": self._next_seq(),
                                         "command": "stop", "param": ""}})
+
+    def set_speed(self, level: int) -> bool:
+        """Switch the print-speed profile (#28).
+
+        `param` is the level as a *string* (1–4, see printers/speed.py); the
+        printer echoes it back as `spd_lvl` in the next report. Valid while a
+        print is running — that's the point — and while idle, where it sets the
+        profile the next print starts in.
+        """
+        return self._publish({"print": {"sequence_id": self._next_seq(),
+                                        "command": "print_speed",
+                                        "param": str(int(level))}})
 
     def clean_print_error(self) -> bool:
         """Clear a lingering FAILED/error state (same as the touchscreen 'Clear').
@@ -193,3 +297,46 @@ class PrinterMQTTClient:
     def snapshot(self) -> dict:
         with self._lock:
             return dict(self._state)
+
+    # --- link health (#29) --------------------------------------------------
+    def recent_disconnects(self, window: float = FLAP_WINDOW_S,
+                           now: float | None = None) -> int:
+        now = time.time() if now is None else now
+        return sum(1 for t in self._disconnects if now - t <= window)
+
+    def is_online(self, grace: float = 0.0, now: float | None = None) -> bool:
+        """Is the printer *there* — tolerating a reconnect in progress.
+
+        `self.connected` is paho's socket-level truth, and it is false for the
+        second or two an automatic reconnect takes. Reporting that straight
+        through is what produced the #29 symptom: on a 2 s status poll the card
+        strobed between the printer's real state and OFFLINE, and the JobMonitor
+        (which skips offline printers so it never invents failures) stopped
+        watching the print on every blip — so completion detection got *worse*
+        the more the link flapped. Inside the grace window we keep saying online
+        and keep serving the cached snapshot, which is what someone looking at
+        the card means by the question. A printer that is genuinely powered off
+        still goes OFFLINE, one grace window later.
+        """
+        if self.connected:
+            return True
+        # Never connected ⇒ never online, whatever the grace: a wrong IP or access
+        # code must not spend its first 15 s claiming to be up.
+        if grace <= 0 or not self.ever_connected or self.last_disconnect_at is None:
+            return False
+        now = time.time() if now is None else now
+        return (now - self.last_disconnect_at) < grace
+
+    def link_info(self, now: float | None = None) -> dict:
+        """Diagnostics for the card + API: how solid is this link, really."""
+        now = time.time() if now is None else now
+        return {
+            "connected": self.connected,
+            "reconnects": self.reconnects,
+            "flapping": self.recent_disconnects(now=now) >= FLAP_THRESHOLD,
+            "recent_disconnects": self.recent_disconnects(now=now),
+            "last_error": self.last_error,
+            "last_disconnect_reason": self.last_disconnect_reason,
+            "report_age_s": (round(now - self.last_report_at, 1)
+                             if self.last_report_at else None),
+        }

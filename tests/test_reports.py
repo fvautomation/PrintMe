@@ -225,5 +225,7 @@ def test_csv_has_a_row_per_active_bucket_plus_a_total(db, fx):
                                   bucket="day")).strip().split("\n")
     assert lines[0].startswith("bucket_start,part,")
     assert len(lines) == 4                       # header + 2 active buckets + TOTAL
-    assert lines[1].startswith("2026-07-02,Bracket,B-1,2,1,0,10.0,1.0")
-    assert lines[-1].startswith("TOTAL,,,3,2,0,20.0,2.0")
+    # The empty field is `material` — this fixture's file isn't assigned to a
+    # part, so there's no slice data to derive one from (see test_materials.py).
+    assert lines[1].startswith("2026-07-02,Bracket,B-1,,2,1,0,10.0,1.0")
+    assert lines[-1].startswith("TOTAL,,,,3,2,0,20.0,2.0")

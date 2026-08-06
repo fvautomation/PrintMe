@@ -33,6 +33,13 @@ Developer Mode minimum firmware:
 ```json
 {"pushing":{"sequence_id":"0","command":"pushall"}}
 ```
+Reports tag themselves: `push_status` with **`msg: 0`** is the complete state,
+**`msg: 1`** an incremental delta. A full push must **replace** the cache, not merge
+into it — merging can only add and overwrite keys, so a field the printer has since
+dropped (a cleared `hms` alert) would otherwise stick in the cache forever. Note that
+**command acknowledgements also arrive under `print`** (`{"command":"pause",
+"result":"success"}`) with no `msg` at all, so gate the replace on
+`command == "push_status"`, never on "isn't a delta".
 
 **Start print from a `.gcode.3mf` already uploaded (FTPS) to the printer.**
 ⚠️ **H2D-verified format** — `file:///mnt/sdcard/...` is REJECTED on the H2 series
@@ -60,6 +67,10 @@ no `/mnt/sdcard` mount. Use `ftp:///<name>` + a `file` field + the id fields:
 ```json
 {"print":{"sequence_id":"N","command":"clean_print_error","subtask_id":"0"}}
 ```
+This drops the printer's **latched** error state. It is not an alert mute: an HMS
+entry describing a live condition (door open, runout) is re-reported until the
+condition itself is resolved. Follow the clear with a `pushall` — otherwise the
+cleared fields don't reach the cache until the printer next volunteers them.
 
 **print_error format:** 32-bit `MMMM_CCCC` — high half = module, low half = code.
 Module `0500` = print/file/storage (never hardware). `0x05008002` = bad file path.
@@ -71,10 +82,32 @@ Module `0500` = print/file/storage (never hardware). `0x05008002` = bad file pat
 {"print":{"sequence_id":"N","command":"stop","param":""}}
 ```
 
+**Print speed** — four discrete profiles, *not* a free percentage:
+```json
+{"print":{"sequence_id":"N","command":"print_speed","param":"2"}}
+```
+| `param` / `spd_lvl` | Profile | nominal `spd_mag` |
+|---|---|---|
+| `1` | Silent | 50 |
+| `2` | Standard | 100 |
+| `3` | Sport | 124 |
+| `4` | Ludicrous | 166 |
+
+- `param` is the level **as a string**. Accepted while printing (it takes effect
+  immediately) and while idle (sets the profile the next print starts in).
+- The printer reports the active profile back as `spd_lvl` and the live feed-rate
+  multiplier as `spd_mag`. Both are in `push_status`, so follow a change with a
+  `pushall` if you want the new value without waiting for the next report.
+- `spd_lvl` may arrive as a JSON number or string — parse loosely.
+- Ludicrous is model/firmware dependent; a printer that doesn't offer it echoes
+  back the level it actually took, which is why the UI reads `spd_lvl` rather than
+  assuming the command stuck.
+
 **Telemetry fields** (under `print` in `report`):
 - Temps: `nozzle_temper`, `nozzle_target_temper`, `bed_temper`, `bed_target_temper`, `chamber_temper`
 - Progress: `mc_percent`, `mc_remaining_time` (min), `layer_num`, `total_layer_num`
 - State: `gcode_state` (IDLE/RUNNING/PAUSE/FINISH/FAILED), `mc_print_stage`
+- Speed: `spd_lvl` (1–4 profile), `spd_mag` (feed-rate %)
 - Errors: `print_error`, `mc_print_error_code`
 - AMS: `ams.ams[<unit>].tray[<slot>]` → `tray_type`, `tray_color` (hex RGBA),
   `nozzle_temp_min/max`, active tray id. **H2D: dual nozzle + multi-AMS — iterate
@@ -113,6 +146,13 @@ Module `0500` = print/file/storage (never hardware). `0x05008002` = bad file pat
 - Don't spam MQTT — the broker is lightweight and stalls under frequent polling.
 - Access code can reset to all-zeros after firmware changes — toggle LAN-only to regen;
   handle auth failures by re-prompting for the code.
+- **Give every connection a unique MQTT client id.** The broker evicts an existing
+  session when a new connection presents the same id, so two clients sharing one
+  (two app instances, or a restart whose old session hasn't timed out) knock each
+  other off in a loop that looks exactly like a flaky network — connect, a few
+  seconds, disconnect, repeat (#29).
+- A CONNACK refusal (`reason_code 5`, "not authorized" = wrong access code) also
+  fires paho's `on_disconnect`. Don't count it as a lost session.
 
 _Sources: OpenBambuAPI (Doridian), ha-bambulab/pybambu, bambulabs_api, SimplyPrint
 Developer-Mode guide, Bambu wiki H2D firmware history, synman/bambu-go2rtc. Compiled 2026-07-22._

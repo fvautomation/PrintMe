@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict
 
@@ -15,6 +15,37 @@ class JobCreate(BaseModel):
     copies: int = 1                   # bulk add: queue N identical jobs (#16)
 
 
+class ManualPrintCreate(BaseModel):
+    """A print that already happened, typed into the log book (#31).
+
+    Filament / time / material may be omitted: the server fills them from the
+    part's newest verified file (the same guess the form prefills), so the
+    minimum entry is "this part, this many, this printer, this day".
+    """
+    printer_id: int
+    printed_on: date
+    quantity: int = 1
+    # Exactly one of these identifies the part. A `part_name` with no match
+    # creates the part — a back-filled print is often of something whose 3mf was
+    # never uploaded.
+    part_id: int | None = None
+    part_name: str | None = None
+    filament_g: float | None = None
+    minutes: float | None = None       # wall-clock print time
+    material: str | None = None        # "PLA", "ASA" — free text, no file to read
+    status: str = "success"            # 'success' or 'failed'
+    note: str | None = None
+
+
+class PartGuessRead(BaseModel):
+    """Suggested figures for a past print of a part, from its newest file."""
+    filament_g: float | None = None
+    minutes: float | None = None
+    material: str | None = None
+    # Which file the numbers came from, so the form can say where they're from.
+    source_file: str | None = None
+
+
 class JobRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -27,10 +58,13 @@ class JobRead(BaseModel):
     remote_name: str
     status: str
     position: int
-    # 'queue' (PrintMe started it) or 'external' (adopted from telemetry, #22).
+    # 'queue' (PrintMe started it), 'external' (adopted from telemetry, #22) or
+    # 'manual' (a past print entered by hand, #31).
     source: str
     # Per-job filament override in grams; None => derived from the file.
     filament_g: float | None
+    # Filament type recorded by hand (#31); None => derived from the part's files.
+    material: str | None = None
     error_code: str | None
     note: str | None
     created_at: datetime
@@ -43,6 +77,8 @@ class JobRead(BaseModel):
     # Grams actually credited to stats for this job (override, else the file's
     # parsed weight). None when nothing is known — the log row needs filling in.
     filament_used_g: float | None = None
+    # Filament type to display: hand-entered, else the file's, else the part's.
+    material_label: str | None = None
     # Wall-clock seconds the print ran, once it has finished.
     duration_s: int | None = None
     # Filaments this queued job needs that aren't loaded in any AMS tray.
@@ -70,3 +106,5 @@ class JobLogUpdate(BaseModel):
     filament_g: float | None = None
     note: str | None = None
     clear_filament: bool = False
+    # Filament type for a hand-logged print (#31); "" clears it.
+    material: str | None = None

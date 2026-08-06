@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- PrintMe mark: extruder nozzle over two printed layers on the bed.
+       Colours track the app.css palette (--panel, --accent, --muted). -->
+  <rect width="32" height="32" rx="7" fill="#181d24"/>
+  <path d="M10 4h12l-4 7h-4z" fill="#22c55e"/>
+  <rect x="9" y="15" width="14" height="4" rx="1" fill="#22c55e"/>
+  <rect x="6" y="21" width="20" height="4" rx="1" fill="#22c55e"/>
+  <rect x="4" y="27" width="24" height="2" rx="1" fill="#8b95a5"/>
+</svg>

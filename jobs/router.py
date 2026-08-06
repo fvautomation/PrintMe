@@ -14,6 +14,8 @@ from jobs.schemas import (
     JobCreate,
     JobLogUpdate,
     JobRead,
+    ManualPrintCreate,
+    PartGuessRead,
     ReorderRequest,
 )
 from jobs.service import AmsMappingError, JobError
@@ -29,15 +31,19 @@ def _enrich(db: Session, job: Job, status=_UNSET) -> JobRead:
     out = JobRead.model_validate(job)
     printer = db.get(Printer, job.printer_id) if job.printer_id else None
     pf = db.get(PrintFile, job.file_id) if job.file_id else None
+    part = db.get(Part, job.part_id) if job.part_id else None
     out.printer_name = printer.name if printer else None
     out.file_name = pf.original_filename if pf else None
-    if job.part_id:
-        part = db.get(Part, job.part_id)
-        out.part_name = part.name if part else None
+    out.part_name = part.name if part else None
     # Log-book figures (#22): same filament rule stats uses, so the history row
     # and the totals can never disagree. None = unknown, not "zero grams".
     grams = effective_filament_g(job, pf)
     out.filament_used_g = round(grams, 1) if grams else None
+    # What to *show* as the filament type: the hand-entered one if there is one
+    # (#31), else whatever the print's own file was sliced in, else the part's.
+    # `material` stays the raw override so the edit round-trip is unambiguous.
+    mats = (pf.materials if pf else None) or (part.materials if part else None)
+    out.material_label = job.material or (mats[0] if mats else None)
     if job.started_at and job.ended_at:
         out.duration_s = max(0, int((job.ended_at - job.started_at).total_seconds()))
     # Passive AMS preflight for queued AMS jobs assigned to a printer. `status`
@@ -100,16 +106,45 @@ def api_assign(job_id: int, req: AssignRequest, db: Session = Depends(get_db)):
     return _enrich(db, job)
 
 
+@router.post("/api/jobs/manual", response_model=JobRead, status_code=201)
+def api_log_past_print(data: ManualPrintCreate, db: Session = Depends(get_db)):
+    """Log a print that already happened, so old production counts (#31)."""
+    try:
+        job = service.record_manual_print(
+            db, printer_id=data.printer_id, printed_on=data.printed_on,
+            quantity=data.quantity, part_id=data.part_id,
+            part_name=data.part_name, filament_g=data.filament_g,
+            minutes=data.minutes, material=data.material, status=data.status,
+            note=data.note)
+    except JobError as exc:
+        raise HTTPException(400, str(exc))
+    return _enrich(db, job)
+
+
+@router.get("/api/jobs/manual/guess", response_model=PartGuessRead)
+def api_manual_guess(part_id: int, quantity: int = 1,
+                     db: Session = Depends(get_db)):
+    """Filament / time / material to prefill for a past print of this part.
+
+    The form asks for this rather than computing it in JavaScript, so the number
+    shown and the number the API would fall back to are the same one.
+    """
+    if not db.get(Part, part_id):
+        raise HTTPException(404, "Part not found")
+    return PartGuessRead(**service.guess_for_part(db, part_id, quantity)._asdict())
+
+
 @router.patch("/api/jobs/{job_id}", response_model=JobRead)
 def api_update_log(job_id: int, req: JobLogUpdate, db: Session = Depends(get_db)):
-    """Edit a print's log-book fields — filament grams and note (#22)."""
+    """Edit a print's log-book fields — filament grams, material and note (#22)."""
     job = service.get(db, job_id)
     if not job:
         raise HTTPException(404, "Job not found")
     try:
         job = service.update_log(db, job, filament_g=req.filament_g,
                                  note=req.note,
-                                 clear_filament=req.clear_filament)
+                                 clear_filament=req.clear_filament,
+                                 material=req.material)
     except JobError as exc:
         raise HTTPException(400, str(exc))
     return _enrich(db, job)

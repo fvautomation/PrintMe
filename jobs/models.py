@@ -34,8 +34,13 @@ TERMINAL_STATES = (SUCCESS, FAILED, CANCELLED)
 #              and the JobMonitor adopted it from telemetry so the log book and
 #              stats still see it. Never has a queue position and is created
 #              already in PRINTING.
+#   manual   — a print from before PrintMe (or from a machine it wasn't watching)
+#              typed into the log book after the fact (#31). Created already
+#              terminal: nothing observed it, so its figures are what the user
+#              entered, not telemetry.
 SOURCE_QUEUE = "queue"
 SOURCE_EXTERNAL = "external"
+SOURCE_MANUAL = "manual"
 
 
 class Job(Base):
@@ -70,6 +75,10 @@ class Job(Base):
     # 3mf metadata (the normal case). Set by hand for external prints we could
     # not match to a library file — Bambu's LAN MQTT never reports grams used.
     filament_g: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Filament type recorded by hand ("PLA", "ASA") for a print with no linked
+    # file to read it out of — a back-filled historical print of a part whose
+    # 3mf was never uploaded (#31). NULL => derive from the part's files.
+    material: Mapped[str | None] = mapped_column(String(40), nullable=True)
 
     status: Mapped[str] = mapped_column(String(20), default=QUEUED, index=True)
     position: Mapped[int] = mapped_column(Integer, default=0)  # queue order

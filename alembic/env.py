@@ -2,6 +2,7 @@
 Base metadata (with all feature models imported) as the autogenerate target."""
 from __future__ import annotations
 
+import logging
 from logging.config import fileConfig
 
 from alembic import context
@@ -21,7 +22,17 @@ import queue_requests.models  # noqa: F401,E402
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.db_url)
 
-if config.config_file_name is not None:
+# Only let alembic.ini own logging when alembic owns the process (the CLI). Run
+# in-process from `core.database.run_migrations` (step 3 of lifespan) the app has
+# already called configure_logging(), and fileConfig() would tear that down: it
+# replaces the root handlers with alembic.ini's WARNING-level stderr handler and,
+# worse, defaults to disable_existing_loggers=True, which switches off every
+# logger object created during import — main, printers.*, jobs.*, camera.*.
+# The app then ran completely silently from boot onward: the container log stopped
+# dead at "Running database migrations", which is why the MQTT connect/disconnect
+# cycle in #29 left no trace anywhere to diagnose it from.
+# An already-configured root logger is the signal that we are the embedded case.
+if config.config_file_name is not None and not logging.getLogger().handlers:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata

@@ -3,7 +3,10 @@
 {% block content %}
 <div class="page-head">
   <h1>Print queues &amp; jobs</h1>
-  <button id="add-btn" class="btn">+ Add to queue</button>
+  <span class="head-btns">
+    <button id="past-btn" class="btn ghost">+ Log past print</button>
+    <button id="add-btn" class="btn">+ Add to queue</button>
+  </span>
 </div>
 <div id="load-error" class="alert-error" style="display:none"></div>
 
@@ -16,16 +19,25 @@
 
 <div class="page-head" style="margin-top:28px;margin-bottom:6px">
   <h2 style="margin:0">Log book</h2>
-  <label class="chk muted" style="font-size:13px"><input type="checkbox" id="only-external"> external prints only</label>
+  <label class="chk muted" style="font-size:13px">show
+    <select id="src-filter">
+      <option value="">all prints</option>
+      <option value="queue">queued in PrintMe</option>
+      <option value="external">external</option>
+      <option value="manual">logged by hand</option>
+    </select>
+  </label>
 </div>
 <p class="muted" style="margin-top:0;font-size:13px">
-  Every print on these machines — queued here, or started from Bambu Studio, Handy
-  or the printer itself. Click a filament figure to record it by hand.
+  Every print on these machines — queued here, started from Bambu Studio, Handy
+  or the printer itself, or entered by hand with “Log past print”. Click a
+  filament figure to record it by hand.
 </p>
 <div class="tbl-wrap">
-<table class="tbl">
+<!-- `stack`: one card per print on a phone instead of a ten-column scroller. -->
+<table class="tbl stack">
   <thead><tr><th>When</th><th>Printer</th><th>Part / File</th><th>Source</th><th>Qty</th>
-             <th>Filament</th><th>Time</th><th>Status</th><th>Detail</th></tr></thead>
+             <th>Material</th><th>Filament</th><th>Time</th><th>Status</th><th>Detail</th></tr></thead>
   <tbody id="history-body"></tbody>
 </table>
 </div>
@@ -49,13 +61,51 @@
   </form>
 </dialog>
 
+<!-- Back-fill a print that ran before PrintMe, or on a machine it wasn't
+     watching (#31). Filament/time/material are prefilled from the part's newest
+     file and stay editable — nothing observed this print, so the numbers are
+     whatever the user says they are. -->
+<dialog id="past-dialog">
+  <form id="past-form">
+    <h2>Log a past print</h2>
+    <p class="muted dlg-note">For prints that already happened. They count toward
+      parts produced, machine hours and filament on the Stats page.</p>
+    <div class="two">
+      <label>Date printed<input name="printed_on" id="pp-date" type="date" required></label>
+      <label>Printer<select id="pp-printer" required></select></label>
+    </div>
+    <label>Part<select id="pp-part" required></select></label>
+    <div class="two" id="pp-new-part" style="display:none">
+      <label>New part name<input id="pp-part-name" maxlength="120" placeholder="e.g. Tray clip"></label>
+    </div>
+    <div class="two">
+      <label>Quantity<input id="pp-qty" type="number" min="0" step="1" value="1"></label>
+      <label>Outcome<select id="pp-status">
+        <option value="success">Success</option>
+        <option value="failed">Failed</option>
+      </select></label>
+    </div>
+    <div class="two">
+      <label>Material<input id="pp-material" maxlength="40" placeholder="PLA"></label>
+      <label>Filament (g)<input id="pp-filament" type="number" min="0" step="0.1"></label>
+      <label>Print time (h)<input id="pp-hours" type="number" min="0" step="0.1"></label>
+    </div>
+    <span id="pp-guess" class="muted dlg-note"></span>
+    <label>Note<input id="pp-note" maxlength="200" placeholder="optional"></label>
+    <div class="dialog-actions">
+      <button type="button" id="pp-cancel" class="btn ghost">Cancel</button>
+      <button class="btn">Log it</button>
+    </div>
+    <div id="pp-error" class="alert-error" style="display:none"></div>
+  </form>
+</dialog>
+
 <style>
-.page-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}
+/* Page-specific only — .btn/.tbl/.badge/dialog/.page-head come from app.css (#27). */
+.head-btns{display:flex;gap:8px;flex-wrap:wrap}
+.dlg-note{font-size:12px;margin:0}
+.badge.manual{background:rgba(56,189,248,.15);color:#7dd3fc;border-color:#38bdf8}
 #queues{margin-top:18px}
-.btn{background:var(--accent);color:#06240f;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
-.btn.ghost{background:var(--panel-2);color:var(--text);border:1px solid var(--border)}
-.btn.sm{padding:4px 9px;font-size:12px}.btn.danger{background:var(--danger);color:#fff}
-.btn:disabled{opacity:.4;cursor:not-allowed}
 .pq{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:16px;margin-bottom:14px}
 .pq-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}
 .pq-head .dot{width:10px;height:10px;border-radius:50%;background:#555}
@@ -67,36 +117,29 @@
 .qrow{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border)}
 .qrow .idx{color:var(--muted);width:22px}
 .qrow .lbl{flex:1}
-.tbl{width:100%;border-collapse:collapse;font-size:14px}
-.tbl th{text-align:left;color:var(--muted);font-size:12px;padding:8px;border-bottom:1px solid var(--border)}
-.tbl td{padding:8px;border-bottom:1px solid var(--border)}
-.badge{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--border)}
-.badge.success{background:rgba(34,197,94,.15);color:#86efac;border-color:var(--accent)}
-.badge.failed{background:rgba(239,68,68,.12);color:#fca5a5;border-color:var(--danger)}
-.badge.cancelled{background:var(--panel-2);color:var(--muted)}
-.badge.printing,.badge.starting{background:rgba(59,130,246,.15);color:#93c5fd;border-color:#3b82f6}
-.badge.external{background:rgba(168,85,247,.15);color:#d8b4fe;border-color:#a855f7}
-.badge.queued{background:var(--panel-2);color:var(--muted)}
 .btn.sm.fil{background:transparent;color:var(--text);border:1px dashed var(--border);font-weight:400}
 .btn.sm.fil:hover{border-style:solid;border-color:var(--accent)}
 .btn.sm.fil.edited{border-style:solid;color:#fde047;border-color:#eab308}
 .ams-warn{margin-left:8px;font-size:11px;padding:1px 7px;border-radius:999px;white-space:nowrap;cursor:help;background:rgba(234,179,8,.15);color:#fde047;border:1px solid #eab308}
-dialog{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:12px;padding:24px;width:380px}
-dialog::backdrop{background:#000a}
-dialog form{display:flex;flex-direction:column;gap:12px}
-dialog label{display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--muted)}
-dialog .two{display:flex;gap:10px}dialog .two label{flex:1}
-dialog .chk{flex-direction:row;align-items:center;gap:6px}
-select,input{background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:7px}
-.dialog-actions{display:flex;gap:8px;justify-content:flex-end}
+
+@media (max-width:640px){
+  /* A queue row is label + five controls; on a phone it becomes two lines with
+     the buttons on their own row instead of a 40px-wide truncated label. */
+  .qrow{flex-wrap:wrap}
+  .qrow .lbl{flex:1 0 100%;order:-1}
+  .qrow .assign-sel{flex:1}
+  .active{flex-wrap:wrap}
+  .active .progress-bar{flex:1 0 100%;order:1}
+}
 </style>
 {% endblock %}
 
 {% block scripts %}
 <script>
-let printers=[], files=[], jobs=[];
+let printers=[], files=[], jobs=[], parts=[];
 const ACTIVE=['starting','printing'];
 const fmtDate=s=>s?new Date(s).toLocaleString():'—';
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 async function loadAll(){
   // A failed refresh used to reject silently, leaving the whole page (and the
@@ -166,36 +209,51 @@ function render(){
   renderHistory();
 }
 
-// Log book — every finished print, ours and the ones started on the printer.
+// Log book — every finished print: ours, the ones started on the printer, and
+// past prints entered by hand (#31).
+const SRC_TITLE={queue:'Queued and started in PrintMe',
+  external:'Started on the printer / in Bambu Studio, logged automatically',
+  manual:'A past print entered by hand'};
+// Badge colours live in app.css under the status names, so 'queue' borrows the
+// 'queued' pill rather than falling through to an unstyled span.
+const SRC_CLASS={queue:'queued',external:'external',manual:'manual'};
+const SRC_EMPTY={queue:'No prints started from a PrintMe queue yet.',
+  external:'No externally-started prints logged yet.',
+  manual:'No past prints logged by hand yet.'};
+
 function renderHistory(){
   const hb=document.getElementById('history-body'); hb.innerHTML='';
-  const onlyExt=document.getElementById('only-external').checked;
+  const src=document.getElementById('src-filter').value;
   const done=jobs.filter(j=>['success','failed','cancelled'].includes(j.status))
-                 .filter(j=>!onlyExt||j.source==='external')
+                 .filter(j=>!src||j.source===src)
                  .sort((a,b)=>new Date(b.ended_at||b.created_at)-new Date(a.ended_at||a.created_at));
   if(!done.length){
-    hb.innerHTML=`<tr><td colspan="9" class="muted">${onlyExt?'No externally-started prints logged yet.':'No completed jobs yet.'}</td></tr>`;
+    hb.innerHTML=`<tr><td colspan="10" class="muted">${src?SRC_EMPTY[src]:'No completed jobs yet.'}</td></tr>`;
     return;
   }
   for(const j of done){
-    const ext=j.source==='external';
+    const sc=j.source||'queue';
+    // data-label feeds the mobile card layout, where the header row is hidden.
     hb.insertAdjacentHTML('beforeend',`<tr>
-      <td>${fmtDate(j.ended_at)}</td><td>${j.printer_name||j.printer_id}</td>
-      <td>${jobLabel(j)}</td>
-      <td><span class="badge ${ext?'external':'queued'}" title="${ext?'Started on the printer / in Bambu Studio, logged automatically':'Queued and started in PrintMe'}">${ext?'external':'queue'}</span></td>
-      <td>${j.quantity||'—'}</td>
-      <td><button class="btn sm ghost fil ${j.filament_g!=null?'edited':''}" data-id="${j.id}"
+      <td data-label="When">${fmtDate(j.ended_at)}</td>
+      <td data-label="Printer">${esc(j.printer_name||j.printer_id||'—')}</td>
+      <td data-label="Part / File">${jobLabel(j)}</td>
+      <td data-label="Source"><span class="badge ${SRC_CLASS[sc]||''}" title="${SRC_TITLE[sc]||''}">${sc}</span></td>
+      <td data-label="Qty">${j.quantity||'—'}</td>
+      <td data-label="Material">${j.material_label?`<span class="mat">${esc(j.material_label)}</span>`:'<span class="muted">—</span>'}</td>
+      <td data-label="Filament"><button class="btn sm ghost fil ${j.filament_g!=null?'edited':''}" data-id="${j.id}"
             title="${j.filament_g!=null?'Entered by hand — click to change':'Click to record the filament used'}">${fmtG(j.filament_used_g)}</button></td>
-      <td class="muted">${fmtDur(j.duration_s)}</td>
-      <td><span class="badge ${j.status}">${j.status}</span></td>
-      <td class="muted">${detailFor(j)}</td></tr>`);
+      <td data-label="Time" class="muted">${fmtDur(j.duration_s)}</td>
+      <td data-label="Status"><span class="badge ${j.status}">${j.status}</span></td>
+      <td data-label="Detail" class="muted">${detailFor(j)}</td></tr>`);
   }
   hb.querySelectorAll('.fil').forEach(b=>b.onclick=()=>editFilament(+b.dataset.id));
 }
 
 // An unmatched external print has no part or file — fall back to whatever name
-// the printer reported for the task.
-const jobLabel=j=>(j.part_name?j.part_name+' — ':'')+(j.file_name||j.remote_name||'—');
+// the printer reported for the task. Escaped: part names are typed in by hand
+// (#31) and remote_name comes off the wire from the printer.
+const jobLabel=j=>esc((j.part_name?j.part_name+' — ':'')+(j.file_name||j.remote_name||'—'));
 const fmtG=g=>g==null?'—':(g>=1000?(g/1000).toFixed(2)+' kg':g.toFixed(0)+' g');
 function fmtDur(s){
   if(!s) return '—';
@@ -203,8 +261,8 @@ function fmtDur(s){
   return h?`${h}h ${m}m`:`${m}m`;
 }
 function detailFor(j){
-  if(j.error_code) return 'err '+j.error_code;
-  if(j.note) return j.note;
+  if(j.error_code) return 'err '+esc(j.error_code);
+  if(j.note) return esc(j.note);
   if(j.status==='success') return j.quantity?'+'+j.quantity+' to part':'not counted as parts';
   return '';
 }
@@ -219,7 +277,7 @@ async function editFilament(id){
   catch(e){ alert(e.message); }
   loadAll();
 }
-document.getElementById('only-external').onchange=renderHistory;
+document.getElementById('src-filter').onchange=renderHistory;
 
 function renderBacklog(){
   const section=document.getElementById('backlog-section');
@@ -299,6 +357,102 @@ document.getElementById('add-form').addEventListener('submit',async e=>{
   const err=document.getElementById('add-error'); err.style.display='none';
   try{ await api('/api/jobs',{method:'POST',body:JSON.stringify(body)}); dlg.close(); loadAll(); }
   catch(ex){ err.textContent=ex.message; err.style.display='block'; }
+});
+
+// --- Log a past print (#31) -----------------------------------------------
+// The figures are asked of the server (/api/jobs/manual/guess) rather than
+// worked out here, so what the form shows is exactly what the API would fall
+// back to if a field were left blank.
+const NEW_PART='__new__';
+const ppEl=id=>document.getElementById(id);
+const pdlg=ppEl('past-dialog');
+// Fields the user has typed in — a re-guess must not overwrite their numbers.
+const ppTouched=new Set();
+
+ppEl('past-btn').onclick=async()=>{
+  try{ parts=await api('/api/parts'); }
+  catch(e){ alert('Could not load parts: '+e.message); return; }
+  ppEl('pp-printer').innerHTML=printers.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  ppEl('pp-part').innerHTML=parts.map(p=>`<option value="${p.id}">${esc(p.name)}${p.number?' ('+esc(p.number)+')':''}</option>`).join('')
+    +`<option value="${NEW_PART}">+ New part…</option>`;
+  // A local YYYY-MM-DD — toISOString() would shift to UTC and can land on
+  // yesterday, filing the print under the wrong day.
+  const t=new Date();
+  ppEl('pp-date').value=`${t.getFullYear()}-${String(t.getMonth()+1).padStart(2,'0')}-${String(t.getDate()).padStart(2,'0')}`;
+  ppEl('pp-date').max=ppEl('pp-date').value;
+  ppEl('pp-qty').value=1; ppEl('pp-status').value='success';
+  ppEl('pp-part-name').value=''; ppEl('pp-note').value='';
+  ['pp-material','pp-filament','pp-hours'].forEach(id=>ppEl(id).value='');
+  ppTouched.clear();
+  ppEl('pp-error').style.display='none';
+  if(!printers.length){ ppShowError('Add a printer first — a past print is logged against one.'); }
+  ppSyncNewPart();
+  await ppGuess();
+  pdlg.showModal();
+};
+ppEl('pp-cancel').onclick=()=>pdlg.close();
+['pp-material','pp-filament','pp-hours'].forEach(id=>
+  ppEl(id).addEventListener('input',()=>ppTouched.add(id)));
+
+function ppSyncNewPart(){
+  const isNew=ppEl('pp-part').value===NEW_PART;
+  ppEl('pp-new-part').style.display=isNew?'':'none';
+  ppEl('pp-part-name').required=isNew;
+}
+
+// Prefill filament / time / material from the part's newest verified file,
+// scaled to the quantity being logged. A brand-new part has no file, so the
+// fields stay empty and whatever is typed in is what gets stored.
+async function ppGuess(){
+  const pid=ppEl('pp-part').value, hint=ppEl('pp-guess');
+  if(!pid||pid===NEW_PART){
+    hint.textContent=pid===NEW_PART
+      ? 'A new part has no sliced file yet — fill in material, filament and time yourself.'
+      : '';
+    return;
+  }
+  let g;
+  try{ g=await api(`/api/jobs/manual/guess?part_id=${pid}&quantity=${+ppEl('pp-qty').value||1}`); }
+  catch{ hint.textContent=''; return; }
+  if(!ppTouched.has('pp-material')) ppEl('pp-material').value=g.material??'';
+  if(!ppTouched.has('pp-filament')) ppEl('pp-filament').value=g.filament_g??'';
+  if(!ppTouched.has('pp-hours')) ppEl('pp-hours').value=g.minutes!=null?(g.minutes/60).toFixed(2):'';
+  hint.textContent=g.source_file
+    ? `Estimated from ${g.source_file}, scaled to this quantity — edit anything that's wrong.`
+    : 'No sliced file for this part, so nothing to estimate from — fill in what you know.';
+}
+ppEl('pp-part').onchange=()=>{ ppSyncNewPart(); ppGuess(); };
+ppEl('pp-qty').oninput=ppGuess;
+
+function ppShowError(msg){
+  const e=ppEl('pp-error'); e.textContent=msg; e.style.display='block';
+}
+
+ppEl('past-form').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const isNew=ppEl('pp-part').value===NEW_PART;
+  const num=id=>{ const v=ppEl(id).value.trim(); return v===''?null:parseFloat(v); };
+  const hours=num('pp-hours');
+  const body={
+    printer_id:+ppEl('pp-printer').value,
+    printed_on:ppEl('pp-date').value,
+    quantity:+ppEl('pp-qty').value,
+    part_id:isNew?null:+ppEl('pp-part').value,
+    part_name:isNew?ppEl('pp-part-name').value:null,
+    filament_g:num('pp-filament'),
+    // Entered in hours because that's how anyone remembers a print; the API
+    // stores minutes.
+    minutes:hours==null?null:Math.round(hours*60*10)/10,
+    material:ppEl('pp-material').value.trim()||null,
+    status:ppEl('pp-status').value,
+    note:ppEl('pp-note').value.trim()||null,
+  };
+  ppEl('pp-error').style.display='none';
+  try{ await api('/api/jobs/manual',{method:'POST',body:JSON.stringify(body)}); }
+  catch(ex){ ppShowError(ex.message); return; }
+  pdlg.close();
+  // A brand-new part won't be in the Files page's list until the next load.
+  loadAll();
 });
 
 loadAll();

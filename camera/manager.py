@@ -28,6 +28,23 @@ def stream_name(printer_id: int) -> str:
     return f"printer-{printer_id}"
 
 
+def mjpeg_stream_name(printer_id: int) -> str:
+    """Companion stream the live view watches (#26).
+
+    The printer only speaks H.264, which a plain <img> can't render, so go2rtc
+    transcodes a second stream to MJPEG. It's a separate stream rather than a
+    query on the first one because go2rtc only spins the ffmpeg process up while
+    something is consuming it — nobody watching costs nothing.
+    """
+    return f"printer-{printer_id}-mjpeg"
+
+
+def mjpeg_source(printer_id: int) -> str:
+    src = f"ffmpeg:{stream_name(printer_id)}#video=mjpeg"
+    args = (settings.go2rtc_mjpeg_args or "").strip()
+    return f"{src}#raw={args}" if args else src
+
+
 def rtsp_source(p: Printer) -> str | None:
     if (p.model or "").upper() not in RTSP_MODELS:
         return None
@@ -106,6 +123,9 @@ class CameraManager:
             src = rtsp_source(p)
             if src:
                 lines.append(f"  {stream_name(p.id)}: {src}")
+                # Quoted: the source contains '#' and spaces, which bare YAML
+                # would read as a comment.
+                lines.append(f"  {mjpeg_stream_name(p.id)}: \"{mjpeg_source(p.id)}\"")
                 count += 1
         settings.go2rtc_config_path.parent.mkdir(parents=True, exist_ok=True)
         settings.go2rtc_config_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -113,6 +133,13 @@ class CameraManager:
 
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
+
+    def mjpeg_url(self, printer_id: int) -> str:
+        """go2rtc's MJPEG endpoint for this printer. Internal only — the browser
+        reaches it through our own origin (see camera/router.py), so go2rtc's port
+        never has to be published or routable from the LAN."""
+        return (f"http://{settings.go2rtc_api}/api/stream.mjpeg"
+                f"?src={mjpeg_stream_name(printer_id)}")
 
     def snapshot(self, printer_id: int, timeout: float = 8.0) -> bytes | None:
         """Fetch a single JPEG frame from go2rtc (server-side proxy)."""

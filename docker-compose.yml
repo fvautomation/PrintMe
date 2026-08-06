@@ -30,9 +30,12 @@ services:
 
     ports:
       - "8888:8887"        # app UI/API (host 8888 -> container 8887; host 8887 is used by another app)
-      - "1984:1984"        # go2rtc player/API — browser connects here DIRECTLY
+      # Optional — the app proxies snapshots and the live MJPEG stream on 8888,
+      # so the browser never needs these. Kept for go2rtc's own debug UI and for
+      # a future WebRTC player.
+      - "1984:1984"        # go2rtc player/API
       - "8555:8555"        # go2rtc WebRTC media (TCP)
-      - "8555:8555/udp"    # go2rtc WebRTC media (UDP) — needed for low-latency live view
+      - "8555:8555/udp"    # go2rtc WebRTC media (UDP)
 
     volumes:
       # One named volume at /data holds both the generated go2rtc.yaml (/data) and

@@ -24,7 +24,7 @@ import io
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from files.models import Part, PrintFile
 from jobs.models import FAILED, SUCCESS, Job, effective_filament_g
@@ -170,7 +170,9 @@ def production_report(
         if j.started_at and j.ended_at:
             row["hours"][slot] += max(0.0, (j.ended_at - j.started_at).total_seconds()) / 3600
 
-    parts_by_id = {p.id: p for p in db.scalars(select(Part))}
+    # Files come along for Part.materials (one query, not one per part).
+    parts_by_id = {p.id: p for p in
+                   db.scalars(select(Part).options(selectinload(Part.files)))}
     if wanted:
         keys: list[int | None] = [pid for pid in wanted if pid in parts_by_id]
         keys.sort(key=lambda pid: parts_by_id[pid].name.lower())
@@ -190,6 +192,7 @@ def production_report(
             "name": part.name if part else ("Unmatched prints" if pid is None
                                             else f"Part {pid}"),
             "number": part.number if part else None,
+            "materials": part.materials if part else [],
             **{m: [round(v, 2) if isinstance(v, float) else v for v in row[m]]
                for m in METRICS},
             "totals": {m: round(sum(row[m]), 2) if m in ("filament_g", "hours")
@@ -217,16 +220,18 @@ def report_csv(report: dict) -> str:
     wants. Series with nothing in a bucket are skipped so the file stays small."""
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
-    w.writerow(["bucket_start", "part", "part_number", "parts_produced",
-                "successful_prints", "failed_prints", "filament_g", "print_hours"])
+    w.writerow(["bucket_start", "part", "part_number", "material",
+                "parts_produced", "successful_prints", "failed_prints",
+                "filament_g", "print_hours"])
     for i, b in enumerate(report["buckets"]):
         for s in report["series"]:
             if not any(s[m][i] for m in METRICS):
                 continue
-            w.writerow([b, s["name"], s["number"] or "", s["parts"][i],
+            w.writerow([b, s["name"], s["number"] or "",
+                        " / ".join(s.get("materials") or []), s["parts"][i],
                         s["prints"][i], s["failed"][i], s["filament_g"][i],
                         s["hours"][i]])
     t = report["totals"]
-    w.writerow(["TOTAL", "", "", t["parts"], t["prints"], t["failed"],
+    w.writerow(["TOTAL", "", "", "", t["parts"], t["prints"], t["failed"],
                 t["filament_g"], t["hours"]])
     return buf.getvalue()

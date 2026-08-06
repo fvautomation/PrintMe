@@ -56,9 +56,10 @@ ENV STORAGE_DIR=/data/storage \
     BUILD_TIME=${BUILD_TIME}
 RUN mkdir -p /data/storage
 
-# app (8887), go2rtc player/API (1984), go2rtc WebRTC media (8555 tcp+udp).
-# The browser hits 1984 (and 8555 for WebRTC) DIRECTLY — see templates/printers.html —
-# so all three must be published on the host in docker-compose / docker run.
+# app (8887) is the only port the browser needs: snapshots AND the live MJPEG
+# stream are proxied through it (#26). go2rtc's own API/UI (1984) and its WebRTC
+# media ports (8555) are exposed for debugging and future WebRTC use only —
+# publishing them is optional.
 EXPOSE 8887 1984 8555/tcp 8555/udp
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \

@@ -59,6 +59,13 @@ class Settings(BaseSettings):
     bambu_mqtt_port: int = 8883
     bambu_ftp_port: int = 990
 
+    # How long a printer keeps counting as online across a dropped MQTT socket
+    # (#29). Paho reconnects in about a second, and reporting that gap made the
+    # card strobe ONLINE/OFFLINE and the JobMonitor stop watching the print on
+    # every blip. A printer that is really off still goes offline, one window
+    # later — set 0 to report the raw socket state.
+    printer_offline_grace: float = 15.0
+
     # Log prints started outside PrintMe (Bambu Studio / Handy / touchscreen)
     # by adopting them from printer telemetry, so the log book and stats are
     # complete (#22). Turn off to record only prints PrintMe itself started.
@@ -71,8 +78,11 @@ class Settings(BaseSettings):
     ffmpeg_bin: Path | None = None
     go2rtc_config: Path | None = None
     go2rtc_api: str = "127.0.0.1:1984"   # go2rtc API/UI bind (host:port)
-    # Port the browser uses to reach go2rtc (hostname is taken from the page URL)
-    go2rtc_public_port: int = 1984
+    # ffmpeg arguments for the MJPEG transcode the live view consumes (#26). The
+    # untouched transcode of an H2D chamber cam runs ~1.2 MB/s; these bring it to
+    # ~330 KB/s at 720p, which is what makes the live view usable over WiFi. Set
+    # empty for full rate/resolution.
+    go2rtc_mjpeg_args: str = "-r 6 -q:v 7 -vf scale=-2:720"
 
     # --- Derived paths ---
     @property

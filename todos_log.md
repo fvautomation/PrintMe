@@ -5,251 +5,92 @@ work gets scoped here. Each entry: source #, area, effort (S/M/L), priority, not
 
 Legend — effort: S ≈ <1hr, M ≈ half day, L ≈ multi-session. Priority: P1 do soon, P2 normal, P3 nice-to-have.
 
-Once completed, remove from here. 
+**This file holds only OPEN work.** When an item is finished, delete its entry from
+this file in the same change that finishes it — do not leave it behind marked "DONE".
+The commit message and the code are the record of what was done; git history keeps the
+old triage notes if they're ever needed (`git log -p -- todos_log.md`). The only things
+that survive a completed item are (a) follow-up work that is still open, which stays
+below as its own entry, and (b) a deliberate deferral, which goes in "Deferred by
+decision" as a one-liner.
 
 ---
 
-## Triaged 2026-07-23
+## Open
 
-### Cross-cutting / larger (P2–P3)
+- **#29 (leftover) — confirm what was actually dropping the MQTT link.** The
+  symptom is fixed (a reconnect no longer reads as OFFLINE) and the link is now
+  instrumented, but the *cause* of the original 5-second cycle was never observed,
+  because `alembic/env.py` had silently disabled all app logging at boot — the
+  container log stopped at "Running database migrations" and never recorded a
+  single connect/disconnect. That's fixed too, so the evidence now exists.
+  **Next time it flaps, read it off rather than guessing:**
+  1. `docker logs printme | Select-String MQTT` — every drop is a WARNING with the
+     reason code and how long the session lasted. Reason `7` with short uptimes ≈
+     the broker evicting us; a wall of them right after a deploy ≈ a stale session.
+  2. The card shows the reconnect count and flags a link as unstable at 3 drops in
+     5 min; `GET /api/printers/{id}/status` → `link` has the same numbers.
+  3. Two leading suspects, both cheap to rule out. **A second PrintMe instance**
+     on the same printer — client ids are now unique per process so they no longer
+     evict each other, and if the flapping stopped after this deploy that was it.
+     **Printer-side load** — its broker is documented as stalling under load, and
+     the card thumbnails open an RTSP session every 5 s; `CAMERA_ENABLED=false`
+     for an hour and compare the reconnect count.
+  Effort: S, and only if it recurs.
 
-- **#9 — mobile phone friendly.** Responsive audit across all templates. **Effort: L.**
-  Findings: viewport meta already present (`base.html`); card grids (dashboard/stats/
-  printers) already fluid via `auto-fill minmax()`. Real work was nav, tables, dialogs.
-  - **DONE (first pass, all global in `app.css` + `base.html`):**
-    - CSS-only collapsible nav (hamburger via hidden checkbox) at `max-width:640px`.
-    - `.tbl-wrap` scroll container + `min-width:640px` on mobile → the files/jobs/stats
-      tables scroll instead of blowing out the page width (wrapped in all 3 templates).
-    - Global `dialog { max-width: calc(100vw - 32px) }` caps the jobs/printers dialogs
-      (files dialog already had it from #6).
-    - `.content` padding tightened + `.btn.sm` bumped to a touch-sized target on mobile.
-  - **REMAINING (optional polish):** table→card treatment for `files.html` (currently
-    scrolls; cards would be nicer for the interactive row); real-device pass on the
-    printer card controls + AMS trays; consider hoisting duplicated component CSS
-    (`.btn`/`.tbl`/`.badge`/`dialog`) out of the per-page `<style>` blocks into `app.css`
-    so there's one breakpoint to maintain instead of repeating `@media` per template.
-- **#10 — dockerize + move data.** Wrap the app in a container, isolate it, migrate
-  existing data. Note the current runtime layout already lives OFF OneDrive at
-  `C:/Users/joel.otten/AppData/Local/PrintMe/` (storage/DB/bin) — the container needs
-  volume mounts for storage + SQLite, and access to bundled `go2rtc.exe`/`ffmpeg.exe`
-  (Linux binaries in-image instead). LAN-only MQTT/FTP to printers must still work from
-  inside the container (host networking or explicit port mapping). **Effort: L.**
-  Biggest unknown: go2rtc camera restream + printer LAN reachability from a container.
-
----
-
-## Triaged 2026-07-23 (batch 2 — #12–#16)
-
-These five interlock around one theme: a **general (global) queue** plus a way for
-non-admins to feed it. Built together this session.
-
-- **#14 — poll printers for error messages.** Telemetry already streams over MQTT;
-  the printer `print` report carries an `hms` array (health-management alerts) plus
-  `print_error`/`mc_print_error_code`, none of which were captured or surfaced.
-  **Effort: M. DONE.** Added `printers/errors.py` (pure HMS/print-error → code string
-  + severity + wiki URL, unit-tested), captured `hms` in `parse_status`, exposed on
-  `PrinterStatus.hms` + `print_error_text`, and surfaced as alert rows on the printer
-  cards + a fleet alert banner on the dashboard. No new polling loop needed — the MQTT
-  push stream already is the poll; the JobMonitor cadence covers freshness.
-- **#13 — global queue + per-printer.** Queue was per-printer only (`Job.printer_id`
-  NOT NULL). **Effort: L. DONE.** Made `printer_id` nullable → a NULL printer means the
-  job sits in the **general backlog**. Added `service.backlog()`, `assign_to_printer()`,
-  guarded `start_job` against unassigned jobs, `GET /api/jobs/backlog`,
-  `POST /api/jobs/{id}/assign`. Backlog section + "Assign ▸" control on the jobs page.
-- **#15 — files "Send to" queues (printer or general).** The files-page "Send to…"
-  only FTP-transferred. **Effort: S. DONE.** Replaced with a "Queue on…" control:
-  each printer (queues a job on that printer) + "General queue" (backlog). Old
-  `/transfer` endpoint kept for the raw-transfer case.
-- **#16 — bulk add.** **Effort: S. DONE.** `JobCreate.copies` (1–99) creates N queued
-  jobs at once; copies input on both the jobs add-dialog and the files quick-queue.
-- **#12 — user requests + login + MS login.** Login already existed (session cookie +
-  PBKDF2 admin). **Effort: L. DONE (MS OAuth stubbed).**
-  - Added `role` (admin/operator/requester) + `email`/`oauth_sub` to `users`; role gate
-    in `AuthMiddleware` (requesters are confined to `/requests`).
-  - New `queue_requests/` feature package (named to avoid shadowing PyPI `requests`):
-    requesters submit "I want N of <part>" with a note; admins/operators see an inbox
-    and **approve** (creates backlog job(s), bridging #13/#16) or **reject**.
-  - Microsoft OAuth wiring via authlib behind `ms_oauth_enabled` config, **disabled
-    until Azure app creds (client id/secret/tenant) are supplied** — the only piece
-    that can't be finished here. authlib is lazy-imported so the app boots without it.
-  - **REMAINING (needs you):** create an Azure app registration, set MS_CLIENT_ID /
-    MS_CLIENT_SECRET / MS_TENANT_ID / MS_OAUTH_ENABLED=true in `.env`, add the redirect
-    URI. See `.env.example`.
+- **#12 (leftover) — Microsoft OAuth is wired but disabled.** The `queue_requests`
+  login flow and the authlib wiring are done and shipped; the switch is off because
+  the Azure side doesn't exist yet. **Blocked on you, not on code.**
+  Needed: create an Azure app registration, add the redirect URI, then set
+  `MS_CLIENT_ID` / `MS_CLIENT_SECRET` / `MS_TENANT_ID` / `MS_OAUTH_ENABLED=true`
+  in `.env`. See `.env.example`. Until then local username/password login is the
+  only path in.
 
 ---
 
-## Triaged 2026-07-24 (batch 3 — #17–#18 bug fixes)
+## Deferred by decision
 
-Two correctness bugs, both **P1, effort S. DONE.**
+Consciously not built. Not blockers — promote one back to `todos.md` if it starts
+actually hurting.
 
-- **#17 — deleting a file does nothing.** Root cause: `jobs.file_id` was NOT NULL
-  with `ondelete="RESTRICT"` and SQLite FK enforcement is on, so any file that had
-  ever been queued/printed couldn't be deleted — `db.delete(pf)` raised
-  IntegrityError → 500 — and the files-page `del` handler didn't catch errors, so
-  the failure was swallowed and the row never re-rendered ("doesn't *seem* to do
-  anything"). **Fix:** made `file_id` nullable (migration `f4c6da2b8e91`, mirrors
-  the printer_id one); `delete_file` now blocks on an ACTIVE (starting/printing)
-  job (→ `FileInUseError` → HTTP 409), deletes still-QUEUED jobs (pending intent),
-  and clears `file_id` to NULL on terminal jobs so the **audit log / stats survive**
-  (part_id + quantity are already denormalized). Kept RESTRICT as a safety net —
-  references are cleared before the file row is deleted. `JobRead.file_id` →
-  `int | None`; files-page delete handler now surfaces success/errors. Tests:
-  `tests/test_file_delete.py`. Note: a deleted file's *estimated filament weight*
-  drops out of per-printer stats (read live from the file); parts-produced and
-  actual print-time are unaffected.
-- **#18 — stats didn't update when a print finished.** Stats are a live
-  aggregation and the stats page auto-refreshes every 10s, so the real gap was the
-  **JobMonitor** never marking the job SUCCESS: it only concluded on catching a
-  transient `gcode_state=="FINISH"` in a 3s poll, but telemetry is delta-merged and
-  the printer flips FINISH→IDLE quickly, so a poll landing after IDLE overwrote
-  FINISH left the job stuck in PRINTING forever. **Fix:** completion is now detected
-  by FINISH **or** progress reaching 100% (which holds through the whole
-  finish/cooldown window) — caught even while still "RUNNING" so a percent reset at
-  IDLE can't lose it; a drop to IDLE after running without FINISH/100% is treated as
-  a stop → FAILED. Tests: `tests/test_monitor.py`.
-
----
-
-## Triaged 2026-07-24 (batch 4 — #19–#21)
-
-Intake numbering note: these came in as 17/18/19 because the `next:` counter in
-`todos.md` was never bumped after batch 3, so they collided with the already-triaged
-#17/#18. Renumbered to **#19/#20/#21**; counter set to 22.
-
-All three are fallout from batch 2/3 landing — both bugs became *reachable* only
-once the new features started producing data. **P1, effort S. DONE.**
-
-- **#19 — dashboard not showing my printer.** Not a printer/MQTT problem at all:
-  `GET /api/stats/summary` was returning **500**, and `dashboard.html` fetched
-  summary + printers in a single `Promise.all`, so one rejection aborted `load()`
-  before the printer grid was ever rendered — blank tiles *and* no cards.
-  Root cause in `stats/service.py::part_stats`: `func.max(func.iif(..., Job.ended_at,
-  None))` erases the column's `DateTime` type, so SQLAlchemy applies no result
-  processor and SQLite returns the raw string `"2026-07-24 07:11:51.124377"` →
-  `.isoformat()` → `AttributeError`. Only triggered once a job reached SUCCESS with
-  a `part_id`, i.e. **exactly after the #18 monitor fix started completing jobs.**
-  **Fix:** added `_iso()`, which re-parses a string timestamp via
-  `datetime.fromisoformat` so the API always emits real ISO-8601 (the old code
-  would have emitted a space-separated non-ISO string even on the happy path).
-  Also guarded `db.get(PrintFile, j.file_id)` against a NULL `file_id` in
-  `printer_stats` (killed a recurring `SAWarning`). Hardened the dashboard: tiles
-  and printer grid now load independently via `Promise.allSettled`, and a stats
-  failure degrades to a "Stats unavailable" tile instead of blanking the page.
-  Tests: `tests/test_stats.py`.
-- **#20 — where is the general queue managed?** Question, not a bug. Answer:
-  there is no separate general-queue entity — one `jobs` table, and
-  `printer_id IS NULL` *is* the general queue. Logic in `jobs/service.py`
-  (`backlog`, `_next_position`, `assign_to_printer`, `create_jobs(printer_id=None)`),
-  endpoints in `jobs/router.py`, UI in the "General queue" section of
-  `templates/jobs.html`. Three feeders (jobs dialog, files "Queue on…", approved
-  part request) all funnel through `jobs.service.create_jobs`. **Documented** in a
-  new "Print Queue Model" section in `architecture.md` so this stops being tribal
-  knowledge.
-- **#21 — can't add a job to the queue anymore.** `GET /api/jobs` was returning
-  **500** whenever *any* backlog job existed: `api_list` primed a per-printer
-  status cache with `manager.status(j.printer_id)` for every job, and for an
-  unassigned job that meant `manager.status(None)` → `PrinterStatus(printer_id=None)`
-  → pydantic `ValidationError`. So the first general-queue job (the #13 feature)
-  permanently bricked the jobs page: `loadAll()` rejected silently, `files` stayed
-  empty, and the add-dialog's `required` file `<select>` had no options, so
-  "Queue it" did nothing. **Fix:** `manager.status()` now takes `int | None` and
-  returns `None` for "no printer" (distinct from a known-but-offline printer);
-  `_enrich` no longer looks up a NULL `file_id`; and `jobs.html` surfaces a load
-  failure as a visible banner instead of freezing silently.
-  Tests: `tests/test_jobs_api.py`.
-
-Verified end-to-end against the running container (rebuilt): all of
-`/api/jobs`, `/api/jobs/backlog`, `/api/stats/summary`, `/api/stats/parts`,
-`/api/printers` return 200, and a general-queue add → list → delete round trip
-works. 66 tests pass.
-
----
-
-## Triaged 2026-07-27
-
-- **#22 — log prints started from Bambu Studio / Handy / the touchscreen.** The
-  jobs table only ever held prints PrintMe itself launched, so anything started
-  outside the app was invisible to the history and to every stat — the "log
-  book" had holes in it exactly where casual one-off prints happen. The
-  telemetry was already there (`gcode_state`, `subtask_name`, `mc_percent`),
-  nothing was writing it down. **Effort: M. DONE.**
-  - **One table, not two.** `jobs.source` = `queue` | `external` (migration
-    `a7e2c4b91d38`, existing rows backfill to `queue`). `JobMonitor._adopt_external()`
-    opens a PRINTING row for any enabled printer running a print with no active
-    job; normal completion detection then closes it out. Stats/history needed no
-    parallel aggregation.
-  - **Duplicate-adoption was the real trap.** Jobs are concluded at 100% *while
-    still RUNNING* (#18's cooldown fix), so the next sweep would re-adopt the
-    print it just finished — as would our own queue jobs. Guarded by
-    `_cooling: {printer_id -> subtask_name}` plus a `progress_pct >= 100` skip
-    for the restart-mid-cooldown case. Both are covered by tests.
-  - **Attribution.** `match_file_by_name()` matches `subtask_name` to a verified
-    library file (case/extension insensitive, 60-char truncation) and inherits
-    its part, quantity, weight and estimate. No match → `quantity=0`,
-    `part_id=NULL`: counts machine time, never inflates parts produced.
-  - **Filament.** Bambu's LAN protocol never reports grams used, so
-    `jobs.filament_g` is a nullable hand-entered override, resolved everywhere
-    through `effective_filament_g()` (override → file weight → unknown).
-    `PATCH /api/jobs/{id}` + click-to-edit on the log row.
-  - **Timing.** `estimate_started_at()` back-dates a print adopted mid-flight
-    from pct + minutes-remaining, so joining at 50% doesn't log a 3-hour print
-    as 4 minutes.
-  - UI: Jobs page "Log book" with source/filament/time columns and an
-    external-only filter; stats gain an external count per printer + fleet tile.
-    Toggle: `TRACK_EXTERNAL_PRINTS` (default on).
-  - Tests: `tests/test_external_prints.py` (23 cases). 89 pass. Migration
-    up/down verified against a scratch DB; API + page verified end-to-end.
-  - **Known gap:** grams for an unmatched print are manual — the AMS `remain`
-    percentage is too coarse (1% ≈ 10 g) and RFID-only to derive it. Revisit only
-    if hand-entry proves annoying.
-
----
-
-## Triaged 2026-07-31
-
-- **#23 — report system (time range + selectable parts, charted).** The stats
-  page only ever answered "ever, all parts"; there was no way to ask "how many
-  brackets did we make in June". **Effort: M. DONE.**
-  - New `reports/` feature package — **`service.py` + `router.py` only, no
-    models and no migration.** A report is a pure aggregation over `jobs`, the
-    same table stats reads, so it can't drift from the log book and old reports
-    stay correct if a job is edited. Filament resolves through the shared
-    `effective_filament_g()`.
-  - **`ended_at` is the timeline**, so a print counts in the period it finished
-    in and lands in exactly one bucket. SUCCESS credits parts/filament/time,
-    FAILED rides along (success-rate + a "failed prints" metric); queued and
-    cancelled are not history.
-  - **Empty buckets are emitted** — the axis is generated from the requested
-    range, not from the data, otherwise a quiet fortnight silently disappears
-    and the trend line lies. `auto` granularity picks day/week/month from the
-    window length; `MAX_BUCKETS=400` rejects `?bucket=day&start=1990-01-01`.
-  - Part selection: none = every part that actually produced (reporting 200
-    flat-zero library parts is noise); explicit selection = exactly those,
-    *including* the zero rows, so "did we make any Clips?" gets an answer.
-    `include_unmatched` opts in a pseudo-series for the `part_id IS NULL`
-    external prints (#22) — machine time only, never parts produced.
-  - `GET /api/reports/production` (+ `.csv` with the identical query params).
-    Page at `/reports`, nav entry after Stats.
-  - UI: date range + presets, grouping, metric switch (parts / prints / failed /
-    filament / time), part picker with search, stacked-bar **or** line chart,
-    clickable legend to isolate a series, totals-per-part table, CSV download.
-    The chart is **hand-rolled SVG** — no chart library, because the app is
-    LAN-only (no CDN) and has no build step. Report state is mirrored into the
-    URL query string, so a report is bookmarkable/shareable.
-  - Tests: `tests/test_reports.py` (13 cases — bucketing, window edges,
-    selection, unmatched, CSV). 102 pass. Verified end-to-end against a
-    throwaway instance (isolated STORAGE_DIR, port 8899) seeded with 4 months of
-    jobs: page + both endpoints 200, CSV downloads, guards return 400.
-  - **Known gap:** a week/month bucket at the edge of the range is partial (its
-    label is the bucket start, but only in-range jobs are counted). Fine for
-    "last 90 days"; matters if someone compares a partial first week against
-    full ones. Revisit only if it actually confuses someone.
-  - **Not built (deliberately, out of scope for the ask):** filtering a report by
-    printer, and scheduled/emailed reports.
-
----
-
-## Suggested order
-
-1. #9 (mobile responsive — after per-page CSS settles)
-2. #10 (docker — largest, do last / when ready to change deployment)
+- **No CSV/bulk import for back-filled prints** (#31) — decided against: the form
+  covers a machine log book being caught up a few entries at a time, and a CSV
+  needs a column contract, a matcher and a dry-run preview to be trustworthy.
+  Promote it back if hundreds of rows ever need loading from a spreadsheet.
+- **A hand-logged print is one row, however many objects it covers** (#31). "40 of
+  these in June" is one log line with `quantity=40`, so parts/filament/hours are
+  right but it counts as *one* successful print. Splitting it into ten plate runs
+  would invent ten dates nobody has.
+- **Filament grams for an unmatched external print are hand-entered** (#22). Bambu's
+  LAN protocol never reports grams used, and the AMS `remain` percentage is too coarse
+  (1% ≈ 10 g) and RFID-only to derive it. Revisit if hand-entry proves annoying.
+- **Week/month report buckets at the edge of a range are partial** (#23) — the label is
+  the bucket start but only in-range jobs are counted. Fine for "last 90 days"; matters
+  only if someone compares a partial first week against full ones.
+- **Reports can't filter by printer, and there are no scheduled/emailed reports** (#23).
+  Out of scope for the original ask.
+- **Print speed is four profiles, not a percentage** (#28). The LAN protocol only has
+  `print_speed` with levels 1–4 (Silent/Standard/Sport/Ludicrous), so the card is a
+  stepper over those and shows the printer's own `spd_mag`. A slider would have to
+  invent values the machine can't accept.
+- **Speed is a live printer control, not a job field** (#28). It is not stored on a
+  job or replayed at start: it's what you reach for while watching a print go badly,
+  and a queued "print this at Sport" would silently apply to whatever the printer
+  was doing at the time. Revisit if per-part speed defaults are ever wanted.
+- **Auto-part grouping strips `plate N` from upload names.** Bambu Studio exports as
+  `<project>_plate_1.gcode.3mf`, so keeping it would name every part `<name> plate 1`.
+  The trade: a multi-plate project whose plates are genuinely *different* parts files
+  them all onto one and needs them split by hand from the *Part* column. Revisit if
+  multi-plate projects with distinct parts per plate become normal here — the fix is
+  one entry in `_TRAILING_NOISE` (`files/service.py`).
+- **Folders are not backfilled and not inferred from an upload path.** Existing files
+  already assigned to a part were left alone, and the tree starts empty by choice;
+  folder-drop upload (directory structure → folders) was considered and skipped.
+- **No app-side alert acknowledgement / mute** (#30). "Clear alerts" sends the printer's
+  own `clean_print_error` and re-reads state; nothing is stored on our side, so an HMS
+  alert whose condition is still live reappears on the next report. A dismiss-forever
+  control would hide a real fault, so per-alert dismissal was deliberately not built.
+- **No WebRTC live view** (#26). Would cut latency but needs the 8555 ports and a player
+  library; MJPEG over our own origin is the right trade for a chamber view on a LAN.
+- **`files.html` still uses the stacked-card table treatment rather than a bespoke
+  card layout** (#9/#27). The responsive work is done and usable; a purpose-built card
+  for the interactive row would be nicer, not necessary.

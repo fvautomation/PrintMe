@@ -12,11 +12,8 @@
   border:1px solid var(--danger);color:#fca5a5;font-size:14px;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}
 .alert-banner b{color:#fecaca}
 .alert-banner .who{color:var(--text)}
-.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-top:14px}
-.tile{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px}
-.tile .v{font-size:24px;font-weight:700}.tile .v.accent{color:var(--accent)}
-.tile .l{color:var(--muted);font-size:12px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;margin-top:12px}
+/* .tiles/.tile come from app.css (#27); the printer grid is tighter than the default. */
+.grid{grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;margin-top:12px}
 .pcard{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:8px}
 .pcard .h{display:flex;align-items:center;gap:8px}
 .dot{width:10px;height:10px;border-radius:50%;background:#555}.dot.online{background:var(--accent);box-shadow:0 0 8px var(--accent)}

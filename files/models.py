@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
 from sqlalchemy import (
@@ -15,6 +16,34 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from core.database import Base
+from files.threemf import materials_of
+
+
+class PartFolder(Base):
+    """A folder in the parts tree. Organisation only — nothing derives from it.
+
+    Folders group *parts*, not files: a part lives in at most one folder and its
+    file revisions are shown under it, so there is one tree rather than two that
+    could disagree about where a revision belongs. `parent_id` is a self-FK, so
+    the tree nests to any depth; `files.service` refuses a move that would make a
+    folder its own ancestor.
+    """
+    __tablename__ = "part_folders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    # SET NULL rather than CASCADE: deleting a folder must never delete parts.
+    # `service.delete_folder` re-parents children explicitly before the delete,
+    # so this is only a backstop.
+    parent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("part_folders.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+    parent: Mapped["PartFolder | None"] = relationship(
+        back_populates="children", remote_side="PartFolder.id")
+    children: Mapped[list["PartFolder"]] = relationship(back_populates="parent")
+    parts: Mapped[list["Part"]] = relationship(back_populates="folder")
 
 
 class Part(Base):
@@ -25,9 +54,32 @@ class Part(Base):
     name: Mapped[str] = mapped_column(String(120), unique=True, index=True)
     number: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # NULL = unfiled (shown at the root of the tree). Clearing a folder must not
+    # take its parts with it, hence SET NULL.
+    folder_id: Mapped[int | None] = mapped_column(
+        ForeignKey("part_folders.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     files: Mapped[list["PrintFile"]] = relationship(back_populates="part")
+    folder: Mapped["PartFolder | None"] = relationship(back_populates="parts")
+
+    @property
+    def materials(self) -> list[str]:
+        """What this part is printed in, derived from its files' slice data.
+
+        Not a stored column: the material is already in every .gcode.3mf, and a
+        hand-typed one would silently go stale the day a revision is re-sliced in
+        something else. Newest revision first, so the current material leads if
+        older revisions used a different filament. Lazy-loads `files` — callers
+        that read this for many parts should eager-load (see
+        `files.service.list_parts`)."""
+        out: list[str] = []
+        for pf in sorted(self.files, key=lambda f: f.id or 0, reverse=True):
+            for mat in pf.materials:
+                if mat not in out:
+                    out.append(mat)
+        return out
 
 
 class PrintFile(Base):
@@ -63,3 +115,15 @@ class PrintFile(Base):
     quantity_per_print: Mapped[int] = mapped_column(Integer, default=1)
 
     part: Mapped["Part | None"] = relationship(back_populates="files")
+
+    @property
+    def materials(self) -> list[str]:
+        """Filament types the selected plate prints in. Empty for an unverified
+        file (nothing was parsed out of it)."""
+        if not self.plates_json:
+            return []
+        try:
+            plates = json.loads(self.plates_json)
+        except ValueError:
+            return []
+        return materials_of(plates, self.selected_plate)

@@ -13,6 +13,9 @@ from files import service
 from files.schemas import (
     FileRead,
     FileUpdate,
+    FolderCreate,
+    FolderRead,
+    FolderUpdate,
     PartCreate,
     PartRead,
     PartUpdate,
@@ -117,6 +120,42 @@ def api_transfer(file_id: int, req: TransferRequest, db: Session = Depends(get_d
     return {"ok": True, "remote_name": remote_name, "printer_id": printer.id}
 
 
+# --- Folders API ---
+@router.get("/api/folders", response_model=list[FolderRead])
+def api_list_folders(db: Session = Depends(get_db)):
+    """Flat list; the client builds the tree from parent_id."""
+    return service.list_folders(db)
+
+
+@router.post("/api/folders", response_model=FolderRead, status_code=201)
+def api_create_folder(data: FolderCreate, db: Session = Depends(get_db)):
+    try:
+        return service.create_folder(db, data)
+    except service.FolderError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.put("/api/folders/{folder_id}", response_model=FolderRead)
+def api_update_folder(folder_id: int, data: FolderUpdate,
+                      db: Session = Depends(get_db)):
+    folder = service.get_folder(db, folder_id)
+    if not folder:
+        raise HTTPException(404, "Folder not found")
+    try:
+        return service.update_folder(db, folder, data)
+    except service.FolderError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.delete("/api/folders/{folder_id}", status_code=204)
+def api_delete_folder(folder_id: int, db: Session = Depends(get_db)):
+    """Contents survive: parts become unfiled, sub-folders move up one level."""
+    folder = service.get_folder(db, folder_id)
+    if not folder:
+        raise HTTPException(404, "Folder not found")
+    service.delete_folder(db, folder)
+
+
 # --- Parts API ---
 @router.get("/api/parts", response_model=list[PartRead])
 def api_list_parts(db: Session = Depends(get_db)):
@@ -127,6 +166,8 @@ def api_list_parts(db: Session = Depends(get_db)):
 def api_create_part(data: PartCreate, db: Session = Depends(get_db)):
     if service.get_part_by_name(db, data.name):
         raise HTTPException(409, "A part with that name already exists")
+    if data.folder_id is not None and not service.get_folder(db, data.folder_id):
+        raise HTTPException(400, "Folder not found")
     return service.create_part(db, data)
 
 
@@ -135,8 +176,14 @@ def api_update_part(part_id: int, data: PartUpdate, db: Session = Depends(get_db
     part = service.get_part(db, part_id)
     if not part:
         raise HTTPException(404, "Part not found")
-    if data.name and data.name != part.name and service.get_part_by_name(db, data.name):
-        raise HTTPException(409, "A part with that name already exists")
+    # Compare by id, not name: the lookup is case-insensitive, so a pure
+    # re-capitalisation ("bracket" -> "Bracket") finds this same part.
+    if data.name:
+        clash = service.get_part_by_name(db, data.name)
+        if clash and clash.id != part.id:
+            raise HTTPException(409, "A part with that name already exists")
+    if data.folder_id is not None and not service.get_folder(db, data.folder_id):
+        raise HTTPException(400, "Folder not found")
     return service.update_part(db, part, data)
 
 

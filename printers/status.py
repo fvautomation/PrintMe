@@ -4,8 +4,9 @@ Isolated + framework-agnostic so it can be unit-tested against captured payloads
 (important for H2D, where field coverage across libraries is thin)."""
 from __future__ import annotations
 
+from printers import speed as speed_profiles
 from printers.errors import format_print_error, parse_hms
-from printers.schemas import AMSTray, HMSError, PrinterStatus
+from printers.schemas import AMSTray, HMSError, PrinterLink, PrinterStatus
 
 
 def _f(v):
@@ -22,7 +23,8 @@ def _i(v):
         return None
 
 
-def parse_status(printer_id: int, raw: dict, online: bool) -> PrinterStatus:
+def parse_status(printer_id: int, raw: dict, online: bool,
+                 link: dict | None = None) -> PrinterStatus:
     trays: list[AMSTray] = []
     ams = raw.get("ams")
     if isinstance(ams, dict):
@@ -62,4 +64,11 @@ def parse_status(printer_id: int, raw: dict, online: bool) -> PrinterStatus:
         hms=hms,
         subtask_name=raw.get("subtask_name"),
         ams=trays,
+        # Speed profile (#28). `speed_level` is only set for a level we recognise,
+        # so the UI never offers a stepper anchored to a value it can't reason
+        # about; `spd_mag` is passed through whatever it says.
+        speed_level=speed_profiles.level_of(raw),
+        speed_name=speed_profiles.name_for(speed_profiles.level_of(raw)),
+        speed_mag=_i(raw.get("spd_mag")),
+        link=PrinterLink(**link) if link else None,
     )

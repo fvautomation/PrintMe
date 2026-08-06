@@ -108,6 +108,26 @@ Everything hangs off a FastAPI **`lifespan`** async context manager. On boot:
 On shutdown (after `yield`): stop the scheduler, stop monitors, stop all worker
 threads, in reverse dependency order.
 
+### Step 1 vs step 3: don't let Alembic own logging
+
+Step 3 runs `alembic upgrade head` **in-process**, and `alembic/env.py` ends with
+the boilerplate `fileConfig(config.config_file_name)`. Left unguarded that undoes
+step 1 completely: `logging.config.fileConfig` replaces the root handlers with
+whatever `alembic.ini` declares (here: a **WARNING**-level `stderr` handler) and
+defaults to `disable_existing_loggers=True`, which switches off every logger
+object already created during import — i.e. every module logger in the app.
+
+The app then runs silently from boot onward. Not "less verbose": *silent*. This
+went unnoticed for two weeks because the container log looked plausible — it
+simply stopped at `Running database migrations`, and every `logger.info` /
+`logger.warning` after that point went nowhere, including the printer
+connect/disconnect trail that #29 needed.
+
+`env.py` therefore only calls `fileConfig` when nothing has configured logging
+yet (`not logging.getLogger().handlers`), which is true for the Alembic CLI and
+false for the embedded call. Any future in-process use of a library that reads a
+logging config file needs the same guard.
+
 Entry point:
 
 ```python
@@ -176,6 +196,70 @@ core/
 
 ---
 
+## File Library: parts, folders, and grouping
+
+**A Part is the unit everything totals against.** Files are revisions of a part;
+jobs credit a part; reports and stats aggregate by part. A file with no part is
+invisible to all of it.
+
+**So the upload picks the part, not the user.** `files.service.part_for_upload`
+derives a part name from the uploaded file name and creates it on first sight.
+Uploading is the only way a file enters the library, so doing it there makes the
+totals correct by default instead of correct-if-someone-remembers the *Part*
+dropdown. A wrong guess costs one dropdown change; a forgotten assignment
+silently drops the part out of every report.
+
+The name rule (`part_name_from_filename`) strips only what identifies a
+*revision*, so revisions collapse onto one part and genuinely different objects
+stay apart:
+
+| Uploaded | Part |
+| --- | --- |
+| `tray-clip.gcode.3mf` | `tray clip` |
+| `tray-clip_v2.gcode.3mf`, `tray-clip-rev3.gcode.3mf`, `tray clip (1).gcode.3mf` | `tray clip` |
+| `hinge_v2_PETG.gcode.3mf`, `hinge_PETG_v2.gcode.3mf` | `hinge PETG` |
+| `clip_plate_1.gcode.3mf` | `clip` |
+| `hinge_left.gcode.3mf`, `hinge_right.gcode.3mf` | two parts |
+
+- Version tokens (`v2`, `ver2`, `rev3`, `revision2`, `v1.2`) go wherever they
+  appear — slicer names come out in either order. Bare words (`copy`, `final`,
+  `new`, `old`) go **only in last position**: `bracket final` is a revision of
+  `bracket`, but `final assembly` is a part in its own right.
+- `plate N` is Bambu Studio's export suffix, not part identity — without
+  stripping it every project becomes `<name> plate 1`. The cost: a multi-plate
+  project whose plates really are different parts needs them reassigned by hand.
+- No strip is allowed to empty the name — a file called `plate_1.gcode.3mf` is
+  filed as `plate 1`, not `untitled`.
+- Matching an existing part is **case-insensitive** (`get_part_by_name`).
+  `parts.name` is UNIQUE but SQLite compares case-sensitively, so a naive lookup
+  would insert a second "Tray clip" and split the produced total across the two.
+- Renaming a file afterwards does **not** re-file it. It is already grouped, and
+  silently moving it would move print history with it.
+- An unverified upload is filed too: a bad slice is re-exported under the same
+  name and should land on the same part rather than leave a stray one behind.
+
+**Folders group parts, not files** (`part_folders`, self-FK `parent_id`). A part
+lives in at most one folder and its revisions are shown under it, so there is one
+tree rather than two that could disagree about where a revision belongs. Folders
+are organisation only — no total, report or queue reads them, and auto-created
+parts are unfiled until someone files them.
+
+- Deleting a folder never deletes contents: its parts become unfiled and its
+  sub-folders move up to *its* parent, so removing one level of a deep tree
+  doesn't flatten the rest.
+- `update_folder` refuses a move into the folder's own descendant — that detaches
+  the subtree from the root and everything inside disappears from the UI.
+  `descendant_ids` is iterative and cycle-guarded so a hand-edited row can't hang
+  a request.
+- Sibling-name uniqueness is enforced in the service, not by a constraint: SQLite
+  treats NULLs as distinct, so `UNIQUE(parent_id, name)` would silently not apply
+  to root folders, and half a rule is worse than none.
+- The files page renders folder → part → revisions. Dragging a part group onto a
+  folder files it; the folder select in the parts dialog is the same operation for
+  keyboard and touch.
+
+---
+
 ## Print Queue Model
 
 There is **one** queue table (`jobs`) and **no** separate general-queue entity.
@@ -217,6 +301,7 @@ row is born:
 | --- | --- | --- |
 | `queue` | `jobs.service.start_job` | user starts a queued job |
 | `external` | `jobs.service.record_external_start`, called by the JobMonitor | printer is seen running a print PrintMe didn't start |
+| `manual` | `jobs.service.record_manual_print`, from `POST /api/jobs/manual` | someone back-fills a print that already happened (#31) |
 
 Externally-started prints (Bambu Studio, Bambu Handy, the touchscreen, or a
 print already running when the app booted) are **adopted** rather than tracked
@@ -257,15 +342,94 @@ the history row and the totals cannot disagree.
 
 Adoption is switched by `TRACK_EXTERNAL_PRINTS` (default on).
 
+### Back-filled history (#31)
+
+Prints that ran before PrintMe existed leave no telemetry to adopt, so they are
+typed in: `record_manual_print()` writes an already-terminal row with a real
+`started_at`/`ended_at` pair (end at midday, start backed off by the entered
+duration) so it lands in every aggregate — and in the right report bucket —
+without a single `if source == 'manual'` anywhere downstream.
+
+- **The figures are guessed, then owned by the user.** `guess_for_part()` reads
+  the part's newest *verified* file and scales its weight/time by
+  `quantity ÷ quantity_per_print`, because 40 clips off a 4-up plate is ten plate
+  runs. The form fetches that guess from `GET /api/jobs/manual/guess` rather than
+  computing it in JavaScript, so the number shown is provably the number the API
+  would fall back to. Whatever is submitted is what gets stored: a hand-logged
+  row keeps `file_id = NULL`, since the revision that actually ran may never have
+  been uploaded and pointing at today's file would be a guess dressed as a fact.
+- **`jobs.material`** is the filament type for a print with no file to read it
+  out of — the one place a fileless part's material is written down. It is a
+  fallback only: `stats.service.part_stats` still prefers `Part.materials` from
+  the slice data (see *Part material is derived*, below).
+- **A name with no match creates the part**, through
+  `files.service.get_part_by_name` / `create_part`, so back-filling can't mint a
+  second "tray clip" next to "Tray clip" and split the produced total.
+- Validation runs before anything is written, so a rejected entry never leaves a
+  half-created part behind.
+
 ---
+
+## "Online" is a judgement, not a socket (#29)
+
+Each printer has one long-lived MQTT connection, and paho reconnects it
+automatically with backoff. That reconnect takes about a second, during which
+paho's `connected` flag is false — but nothing about the printer has changed.
+
+Publishing that flag as `online` made a *recovering* link indistinguishable from
+a dead printer, and two consumers acted on it every time: the printer card (2 s
+poll) strobed between the real state and `OFFLINE`, and the **JobMonitor skips
+offline printers on purpose** — so completion detection got worse the more the
+link flapped, which is the opposite of what a retry mechanism should buy you.
+
+So the two questions are answered separately:
+
+- `PrinterStatus.online` — *is the printer there?* `PrinterMQTTClient.is_online()`
+  says yes while connected, and keeps saying yes for `PRINTER_OFFLINE_GRACE`
+  seconds (15 by default) after a live connection dropped. A printer that is
+  genuinely powered off still goes offline, one grace window later. The window is
+  only armed once a connection has actually succeeded, so a wrong IP or access
+  code never claims to be up.
+- `PrinterStatus.link` — *how solid is the connection?* Reconnect count, drops
+  inside a 5-minute window, a `flapping` flag, the last disconnect reason, the
+  last connect error and the age of the newest report. The grace window hides the
+  strobe; this is what stops it hiding the fault. A flapping link says so on the
+  card, and every drop is a WARNING in the log with the session's uptime.
+
+Two safeguards keep the link itself from being self-inflicted: client ids carry a
+per-process random token (a shared id makes two instances evict each other in a
+loop — see docs/bambu-lan-protocol.md), and `stop()` disconnects *before*
+`loop_stop()`, since the network thread is what writes the DISCONNECT packet.
+
+Starting a print still requires `client.connected` strictly — publishing needs a
+live socket, and failing fast with "not connected" beats dropping the command.
 
 ## Reporting (derived, never stored)
 
-`stats/` answers "what have we made, ever"; `reports/` answers the same question
-for **a window and a subset of parts** (#23). Both are pure aggregations over
-`jobs` — there is no reporting table, no rollup job and no cache, so a report can
-never disagree with the log book, and editing/deleting a job changes every past
-report accordingly. `reports/` has no `models.py` or migration for that reason.
+`stats/` answers "what have we made, and on which machine"; `reports/` answers
+"what did we make over time, per part" for **a window and a subset of parts**
+(#23). Both are pure aggregations over `jobs` — there is no reporting table, no
+rollup job and no cache, so a report can never disagree with the log book, and
+editing/deleting a job changes every past report accordingly. `reports/` has no
+`models.py` or migration for that reason.
+
+`stats/` takes an **optional** `start`/`end` (#31): omit both and it's all of
+time (the default the page loads), give them and every figure counts only prints
+that *finished* in the range — the same `ended_at` timeline `reports/` buckets on.
+A window therefore excludes queued and running jobs, which have no `ended_at`
+and so belong to no period yet. Two consequences are deliberate: all-time
+`part_stats` lists every part in the library (a part at zero answers "has this
+ever printed?"), while a window keeps only parts with activity in it; and
+`printer_stats` always lists every printer, so the fleet doesn't change shape as
+the range moves.
+
+**Machine hours are credited per job**, `_job_seconds()`: the wall clock if the
+row has one, else the file's slice estimate. Per job rather than per printer,
+because `printer_part_matrix()` (parts x printer, successful prints only) has to
+add up to the per-printer row on the same page — a printer-level "use estimates
+only if nothing is timed" fallback made the two tables contradict each other as
+soon as one row lacked a duration. Prints with no part collapse into one
+`UNMATCHED_LABEL` row so the matrix's hours still reconcile.
 
 - Time axis: a print is counted in the bucket its **`ended_at`** falls in, so one
   job is in exactly one bucket. Only SUCCESS (credits parts/filament/time) and
@@ -282,6 +446,21 @@ report accordingly. `reports/` has no `models.py` or migration for that reason.
 - The frontend chart is hand-rolled SVG in `templates/reports.html`. No chart
   library: the app is LAN-only with no CDN reachable and no build step, and this
   keeps that property.
+
+**Part material is derived the same way.** A part's material is not a column:
+`PrintFile.materials` reads the filament types off the selected plate in the
+stored slice data (`files.threemf.materials_of`), and `Part.materials` rolls that
+up over the part's file revisions, newest first. The .gcode.3mf already states
+what it prints in, so a stored field would only add something to fall out of date
+when a revision is re-sliced in a different filament. The cost is that a part
+with no file assigned reports no material — that's the honest answer, and it's
+shown as such in the parts dialog. The one exception is a part that exists only
+because its history was back-filled: it has no file to read, so `part_stats`
+falls back to the `jobs.material` values recorded on its prints (#31). Every
+parts surface carries it: `/api/parts`,
+`/api/files`, the stats table, a report's series and the report CSV. Anything
+listing many parts must eager-load `Part.files` (see `files.service.list_parts`)
+or the property lazy-loads once per part.
 
 ---
 

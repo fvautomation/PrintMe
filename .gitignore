@@ -3,6 +3,7 @@ __pycache__/
 *.pyc
 .env
 storage/
+backups/
 boot*.log
 boot*.err
 app.out

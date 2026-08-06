@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
+from datetime import date
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 
@@ -12,6 +14,18 @@ from stats import service
 
 router = APIRouter()
 
+# Optional reporting window (#31). Omitted on both sides = all of time, which is
+# what the page loads with; every endpoint parses it the same way so the tiles,
+# the tables and the matrix can never describe different periods.
+_Start = Query(None, description="Count prints that finished on/after this day.")
+_End = Query(None, description="Count prints that finished on/before this day.")
+
+
+def _window(start: date | None, end: date | None) -> tuple[date | None, date | None]:
+    if start and end and end < start:
+        raise HTTPException(400, "End date is before start date.")
+    return start, end
+
 
 @router.get("/stats", response_class=HTMLResponse, include_in_schema=False)
 def stats_page(request: Request):
@@ -19,8 +33,10 @@ def stats_page(request: Request):
 
 
 @router.get("/api/stats/summary")
-def api_summary(db: Session = Depends(get_db)):
-    s = service.summary(db)
+def api_summary(start: date | None = _Start, end: date | None = _End,
+                db: Session = Depends(get_db)):
+    start, end = _window(start, end)
+    s = service.summary(db, start, end)
     online = sum(
         1 for p in printer_service.list_printers(db)
         if (st := manager.status(p.id)) and st.online
@@ -30,10 +46,22 @@ def api_summary(db: Session = Depends(get_db)):
 
 
 @router.get("/api/stats/printers")
-def api_printer_stats(db: Session = Depends(get_db)):
-    return service.printer_stats(db)
+def api_printer_stats(start: date | None = _Start, end: date | None = _End,
+                      db: Session = Depends(get_db)):
+    start, end = _window(start, end)
+    return service.printer_stats(db, start, end)
 
 
 @router.get("/api/stats/parts")
-def api_part_stats(db: Session = Depends(get_db)):
-    return service.part_stats(db)
+def api_part_stats(start: date | None = _Start, end: date | None = _End,
+                   db: Session = Depends(get_db)):
+    start, end = _window(start, end)
+    return service.part_stats(db, start, end)
+
+
+@router.get("/api/stats/matrix")
+def api_printer_part_matrix(start: date | None = _Start, end: date | None = _End,
+                            db: Session = Depends(get_db)):
+    """Parts produced (and hours spent) per part per printer (#31)."""
+    start, end = _window(start, end)
+    return service.printer_part_matrix(db, start, end)

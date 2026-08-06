@@ -4,24 +4,30 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}PrintMe{% endblock %}</title>
+  {# .ico first for older browsers; those that grok SVG prefer the typed one. #}
+  <link rel="icon" href="/static/favicon.ico" sizes="32x32">
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/css/app.css">
 </head>
 <body>
   {% if request.session.get('user_id') %}
+  {# Nav is a list, not eight hand-written anchors: the active-page rule and the
+     role gate then only exist in one place (#27). #}
+  {% set path = request.url.path %}
+  {% set staff = request.session.get('role') != 'requester' %}
+  {% set nav_items = ([('/', 'Dashboard'), ('/printers', 'Printers'), ('/files', 'Files'),
+                       ('/jobs', 'Jobs'), ('/stats', 'Stats'), ('/reports', 'Reports')] if staff else [])
+                     + [('/requests', 'Requests')] %}
   <nav class="topbar">
     <a class="brand" href="/">PrintMe</a>
     <input type="checkbox" id="nav-toggle" class="nav-toggle" hidden>
-    <label for="nav-toggle" class="nav-burger" aria-label="Toggle menu">☰</label>
+    <label for="nav-toggle" class="nav-burger" role="button" tabindex="0" aria-label="Toggle menu">☰</label>
     <div class="nav-links">
-      {% if request.session.get('role') != 'requester' %}
-      <a href="/">Dashboard</a>
-      <a href="/printers">Printers</a>
-      <a href="/files">Files</a>
-      <a href="/jobs">Jobs</a>
-      <a href="/stats">Stats</a>
-      <a href="/reports">Reports</a>
-      {% endif %}
-      <a href="/requests">Requests</a>
+      {% for href, label in nav_items %}
+      {# '/' would prefix-match every page, so the dashboard matches exactly. #}
+      {% set active = (path == href) if href == '/' else path.startswith(href) %}
+      <a href="{{ href }}"{% if active %} class="active" aria-current="page"{% endif %}>{{ label }}</a>
+      {% endfor %}
     </div>
     <div class="nav-user">
       <span>{{ request.session.get('username') }}</span>

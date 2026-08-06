@@ -7,7 +7,7 @@
 </div>
 
 <dialog id="add-dialog">
-  <form id="add-form" method="dialog">
+  <form id="add-form">
     <h2>Add printer</h2>
     <label>Name<input name="name" required placeholder="Printer 1"></label>
     <label>Model
@@ -19,8 +19,11 @@
     <label>IP address<input name="ip_address" required placeholder="10.0.3.90"></label>
     <label>LAN access code<input name="access_code" required placeholder="8 chars"></label>
     <div class="dialog-actions">
-      <button value="cancel" class="btn ghost">Cancel</button>
-      <button id="add-submit" value="ok" class="btn">Add</button>
+      <!-- type="button": a default (submit) Cancel makes the browser validate the
+           required fields before it will close the dialog, so backing out of the
+           form demanded you fill it in first (#25). -->
+      <button type="button" id="add-cancel" class="btn ghost">Cancel</button>
+      <button id="add-submit" class="btn">Add</button>
     </div>
     <div id="add-error" class="alert-error" style="display:none"></div>
   </form>
@@ -43,7 +46,10 @@
 <dialog id="cam-dialog">
   <div class="cam-modal">
     <div class="cam-modal-head"><b id="cam-title"></b><button id="cam-close" class="btn ghost sm">✕</button></div>
-    <iframe id="cam-frame" allow="autoplay" allowfullscreen></iframe>
+    <!-- Plain <img> on our own origin: the MJPEG stream is proxied by the app,
+         so there's no second port for the browser to reach and no embedded
+         go2rtc page (#26). -->
+    <div class="cam-stage"><img id="cam-live" alt=""></div>
     <div id="cam-msg" class="muted"></div>
   </div>
 </dialog>
@@ -57,8 +63,20 @@
       <button class="rename btn ghost sm" title="Rename">✎</button>
       <button class="del btn ghost sm" title="Remove">✕</button>
     </div>
-    <div class="state-row"><span class="gstate badge"></span><span class="pip muted"></span></div>
+    <div class="state-row"><span class="gstate badge"></span><span class="pip muted"></span><span class="plink muted"></span></div>
+    <!-- Link health, kept out of .alerts on purpose: a flapping MQTT connection
+         is not something the printer's "Clear" can clear, so it must not switch
+         on the Clear-alerts button below (#29). -->
+    <div class="link-alert alert serious" hidden></div>
     <div class="alerts"></div>
+    <!-- Outside .alerts on purpose: that container is rebuilt from scratch by the
+         2s status poll, which would wipe this button's click feedback mid-press. -->
+    <div class="alert-actions" hidden>
+      <button class="btn sm ghost clear-btn"
+              title="Sends the printer's &quot;Clear&quot; (clean_print_error) and re-reads its state. An alert whose cause is still present comes straight back.">
+        ✓ Clear alerts
+      </button>
+    </div>
     <div class="cam-wrap"><img class="cam" alt="" hidden><span class="cam-off muted">no camera</span></div>
     <div class="temps">
       <div><span class="muted">Nozzle</span><b class="noz"></b></div>
@@ -67,6 +85,15 @@
     </div>
     <div class="progress-wrap"><div class="progress-bar"><i></i></div><span class="ptext muted"></span></div>
     <div class="ams-row"></div>
+    <!-- Print speed (#28). Bambu has four discrete profiles, not a percentage, so
+         the control is a stepper through them rather than a slider. -->
+    <div class="speed-row">
+      <span class="muted">Speed</span>
+      <button class="btn sm ghost spd" data-step="-1" title="Slower" disabled>−</button>
+      <b class="spd-name">—</b>
+      <button class="btn sm ghost spd" data-step="1" title="Faster" disabled>+</button>
+      <span class="spd-mag muted"></span>
+    </div>
     <div class="controls">
       <button class="btn sm act" data-act="resume">▶ Resume</button>
       <button class="btn sm act" data-act="pause">⏸ Pause</button>
@@ -78,18 +105,15 @@
 </template>
 
 <style>
-.page-head { display:flex; align-items:center; justify-content:space-between; }
-.btn { background:var(--accent); color:#06240f; border:0; border-radius:8px; padding:8px 14px; font-weight:600; cursor:pointer; }
-.btn.ghost { background:var(--panel-2); color:var(--text); border:1px solid var(--border); }
-.btn.sm { padding:5px 10px; font-size:12px; }
-.btn.danger { background:var(--danger); color:#fff; }
+/* Page-specific only — .btn/.badge/dialog/.page-head come from app.css (#27). */
 .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:16px; display:flex; flex-direction:column; gap:10px; }
 .card-head { display:flex; align-items:center; gap:8px; }
 .card-head .pname { font-weight:700; }
 .card-head .rename { margin-left:auto; }
 .dot { width:10px; height:10px; border-radius:50%; background:#555; }
 .dot.online { background:var(--accent); box-shadow:0 0 8px var(--accent); }
-.badge { font-size:11px; padding:2px 8px; border-radius:999px; background:var(--panel-2); border:1px solid var(--border); }
+/* State badge + IP/serial ran together as bare inline spans. */
+.state-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:13px; }
 .temps { display:flex; gap:16px; font-size:14px; }
 .temps div { display:flex; flex-direction:column; }
 .progress-wrap { display:flex; align-items:center; gap:8px; }
@@ -97,6 +121,13 @@
 .progress-bar i { display:block; height:100%; width:0; background:var(--accent); }
 .alerts { display:flex; flex-direction:column; gap:6px; }
 .alerts:empty { display:none; }
+/* `display:flex` beats the `hidden` attribute's UA `display:none`, so the
+   attribute has to be re-asserted or the button shows with no alerts above it. */
+.alert-actions { display:flex; justify-content:flex-end; }
+.alert-actions[hidden] { display:none; }
+/* Same story as .alert-actions: .alert is display:flex, which outranks the
+   hidden attribute's UA display:none. */
+.link-alert[hidden] { display:none; }
 .alert { display:flex; align-items:center; gap:8px; font-size:12px; padding:6px 10px; border-radius:8px;
   background:rgba(239,68,68,.10); border:1px solid var(--danger); color:#fca5a5; }
 .alert.serious { background:rgba(234,179,8,.12); border-color:#eab308; color:#fde047; }
@@ -108,19 +139,32 @@
 .tray { display:flex; align-items:center; gap:5px; font-size:11px; background:var(--panel-2); border:1px solid var(--border); border-radius:6px; padding:2px 6px; }
 .swatch { width:12px; height:12px; border-radius:3px; border:1px solid #0006; }
 .controls { display:flex; gap:6px; margin-top:4px; flex-wrap:wrap; }
+.controls .btn { flex:1 1 auto; }
+.speed-row { display:flex; align-items:center; gap:8px; font-size:13px; flex-wrap:wrap; }
+/* Fixed width on the label so stepping Silent -> Ludicrous doesn't shove the +
+   button sideways under the cursor. */
+.speed-row .spd-name { min-width:80px; text-align:center; }
+.speed-row .spd { min-width:36px; }
+.speed-row .spd[disabled] { opacity:.45; cursor:default; }
 .cam-wrap { position:relative; background:#000; border-radius:8px; overflow:hidden; aspect-ratio:16/9; display:grid; place-items:center; }
 .cam-wrap .cam { width:100%; height:100%; object-fit:cover; cursor:pointer; }
 .cam-wrap .cam-off { position:absolute; font-size:12px; }
 .cam-modal { display:flex; flex-direction:column; gap:10px; }
 .cam-modal-head { display:flex; align-items:center; justify-content:space-between; }
-#cam-frame { width:70vw; max-width:900px; aspect-ratio:16/9; border:0; border-radius:8px; background:#000; }
-#cam-dialog { width:auto; }
-dialog { background:var(--panel); color:var(--text); border:1px solid var(--border); border-radius:12px; padding:24px; width:340px; }
-dialog::backdrop { background:#000a; }
-dialog form { display:flex; flex-direction:column; gap:12px; }
-dialog label { display:flex; flex-direction:column; gap:5px; font-size:13px; color:var(--muted); }
-dialog input, dialog select { padding:9px; border-radius:8px; border:1px solid var(--border); background:var(--panel-2); color:var(--text); }
-.dialog-actions { display:flex; gap:8px; justify-content:flex-end; }
+.cam-stage { width:min(80vw,900px); aspect-ratio:16/9; border-radius:8px; background:#000;
+  display:grid; place-items:center; overflow:hidden; }
+#cam-live { width:100%; height:100%; object-fit:contain; }
+#cam-dialog { width:auto; max-width:none; }
+
+@media (max-width:640px) {
+  /* Live view is the reason to pull a phone out mid-print — give it the screen. */
+  #cam-dialog { padding:12px; }
+  .cam-stage { width:calc(100vw - 32px); }
+  /* Two per row beats five slivers; AMS trays scroll instead of stacking. */
+  .controls { display:grid; grid-template-columns:1fr 1fr; }
+  .ams-row { flex-wrap:nowrap; overflow-x:auto; padding-bottom:2px; }
+  .tray { flex:none; }
+}
 </style>
 {% endblock %}
 
@@ -143,8 +187,11 @@ function renderCard(p) {
     el.querySelector('.rename').onclick = () =>
       openRename(p.id, el.querySelector('.pname').textContent);
     el.querySelector('.sync-btn').onclick = (e) => syncPrinter(p.id, e.currentTarget);
+    el.querySelector('.clear-btn').onclick = (e) => clearAlerts(p.id, e.currentTarget);
     el.querySelectorAll('.act').forEach(b =>
       b.onclick = () => command(p.id, b.dataset.act));
+    el.querySelectorAll('.spd').forEach(b =>
+      b.onclick = () => setSpeed(p.id, Number(b.dataset.step), el));
     el.querySelector('.cam-btn').onclick = () => openCamera(p);
     el.querySelector('.cam').onclick = () => openCamera(p);
     cards.set(p.id, el);
@@ -156,6 +203,8 @@ function renderCard(p) {
   el.querySelector('.pip').textContent = p.ip_address + (p.serial ? ' · ' + p.serial : '');
   el.querySelector('.dot').classList.toggle('online', !!s.online);
   el.querySelector('.gstate').textContent = s.online ? (s.gcode_state || '—') : 'OFFLINE';
+  renderLink(el, s);
+  renderSpeed(el, p.id, s);
   const t = (v) => (v === null || v === undefined) ? '—' : v.toFixed(0) + '°';
   el.querySelector('.noz').textContent = `${t(s.nozzle_temp)} / ${t(s.nozzle_target)}`;
   el.querySelector('.bed').textContent = `${t(s.bed_temp)} / ${t(s.bed_target)}`;
@@ -184,6 +233,8 @@ function renderCard(p) {
       alerts.appendChild(a);
     });
   }
+  // Only offer the clear when there is something to clear (#30).
+  el.querySelector('.alert-actions').hidden = !alerts.children.length;
   const ams = el.querySelector('.ams-row');
   ams.innerHTML = '';
   (s.ams || []).forEach(tr => {
@@ -192,42 +243,162 @@ function renderCard(p) {
     d.innerHTML = `<span class="swatch" style="background:${hexColor(tr.color)}"></span>${tr.empty ? '—' : tr.type}`;
     ams.appendChild(d);
   });
-  // Live snapshot thumbnail (refreshes on each poll).
+  // Thumbnail: kept on its own timer, never driven by the status poll (#26).
   const cam = el.querySelector('.cam'), camOff = el.querySelector('.cam-off');
-  if (s.online) {
-    const img = new Image();
-    img.onload = () => { cam.src = img.src; cam.hidden = false; camOff.style.display = 'none'; };
-    img.onerror = () => { cam.hidden = true; camOff.style.display = ''; };
-    img.src = `/api/printers/${p.id}/camera/snapshot?t=${Date.now()}`;
-  } else { cam.hidden = true; camOff.textContent = 'offline'; camOff.style.display = ''; }
+  if (s.online) { startSnapshots(p.id, el); }
+  else {
+    stopSnapshots(p.id);
+    cam.hidden = true; cam.removeAttribute('src');
+    camOff.textContent = 'offline'; camOff.style.display = '';
+  }
+}
+
+// --- Link health (#29) -----------------------------------------------------
+// `online` now rides out a reconnect, so the badge stops strobing — but the drops
+// still happened and hiding them would just make a real fault invisible. The
+// count goes next to the IP, and a link that keeps dropping says so outright.
+function renderLink(el, s) {
+  const link = s.link || {};
+  const plink = el.querySelector('.plink');
+  if (!s.online && link.last_error) {
+    // e.g. "connect refused: 5" = wrong LAN access code. Far more useful than
+    // an unexplained OFFLINE.
+    plink.textContent = '· ' + link.last_error;
+  } else if (link.reconnects) {
+    plink.textContent = `· ${link.reconnects} reconnect${link.reconnects === 1 ? '' : 's'}`;
+  } else {
+    plink.textContent = '';
+  }
+  const la = el.querySelector('.link-alert');
+  la.hidden = !link.flapping;
+  if (link.flapping) {
+    const why = link.last_disconnect_reason ? ` (last: ${link.last_disconnect_reason})` : '';
+    la.innerHTML = `<span class="sev">link</span><span>MQTT connection unstable —
+      ${link.recent_disconnects} drops in the last 5 min${why}. Check for a second
+      PrintMe instance pointed at this printer; telemetry and job tracking will be
+      patchy until it settles.</span>`;
+  }
+}
+
+// --- Print speed (#28) -----------------------------------------------------
+const SPEED_NAMES = { 1: 'Silent', 2: 'Standard', 3: 'Sport', 4: 'Ludicrous' };
+// The printer takes a moment to echo the new spd_lvl back, and the 2s poll in
+// between would repaint the old level — which reads as "the button did nothing".
+// Hold the value we know we sent for a few seconds, then defer to telemetry.
+const SPEED_HOLD_MS = 4000;
+const speedHold = new Map();   // printer id -> {level, until}
+
+function renderSpeed(el, pid, s) {
+  const hold = speedHold.get(pid);
+  const holding = hold && hold.until > Date.now();
+  if (hold && !holding) speedHold.delete(pid);
+  const lvl = holding ? hold.level : s.speed_level;
+  const known = !!(s.online && lvl);
+  el.querySelector('.spd-name').textContent =
+    known ? (SPEED_NAMES[lvl] || ('level ' + lvl)) : '—';
+  // Blank the percentage while holding: spd_mag arrives in the same report as
+  // spd_lvl, so until that lands the old figure would contradict the new label.
+  el.querySelector('.spd-mag').textContent =
+    (known && !holding && s.speed_mag) ? s.speed_mag + '%' : '';
+  el.querySelectorAll('.spd').forEach(b => {
+    const step = Number(b.dataset.step);
+    b.disabled = !known || (step < 0 && lvl <= 1) || (step > 0 && lvl >= 4);
+  });
+}
+
+async function setSpeed(pid, step, el) {
+  el.querySelectorAll('.spd').forEach(b => b.disabled = true);
+  try {
+    const r = await api(`/api/printers/${pid}/speed`,
+                        { method: 'POST', body: JSON.stringify({ step }) });
+    speedHold.set(pid, { level: r.level, until: Date.now() + SPEED_HOLD_MS });
+  } catch (e) {
+    alert('Speed change failed: ' + e.message);
+  }
+  refresh();   // re-renders the row (and re-enables the buttons) either way
+}
+
+// --- Card thumbnails -------------------------------------------------------
+// A snapshot goes through an 8s-timeout proxy, so firing one from the 2s status
+// poll used to stack requests up and let a slow frame land after a newer one —
+// the picture visibly jumping backwards. Each printer instead gets one
+// self-scheduling loop: the next fetch is only queued once the previous one
+// settles, and the last good frame stays on screen until several fetches in a
+// row have failed, so a single miss no longer flickers the card to "no camera".
+const SNAPSHOT_MS = 5000;
+const MISSES_BEFORE_GIVING_UP = 3;
+const snaps = new Map();          // printer id -> {timer, misses, stopped}
+
+function startSnapshots(pid, el) {
+  if (snaps.has(pid)) return;
+  const st = { timer: null, misses: 0, stopped: false };
+  snaps.set(pid, st);
+  const cam = el.querySelector('.cam'), camOff = el.querySelector('.cam-off');
+  const tick = () => {
+    // Decode off-screen and only swap once it's ready, so the visible frame
+    // never blanks between updates.
+    const next = new Image();
+    const done = (ok) => {
+      if (st.stopped) return;
+      if (ok) {
+        cam.src = next.src; cam.hidden = false; camOff.style.display = 'none';
+        st.misses = 0;
+      } else if (++st.misses >= MISSES_BEFORE_GIVING_UP) {
+        cam.hidden = true; cam.removeAttribute('src');
+        camOff.textContent = 'no camera'; camOff.style.display = '';
+      }
+      st.timer = setTimeout(tick, SNAPSHOT_MS);
+    };
+    next.onload = () => done(true);
+    next.onerror = () => done(false);
+    next.src = `/api/printers/${pid}/camera/snapshot?t=${Date.now()}`;
+  };
+  tick();
+}
+
+function stopSnapshots(pid) {
+  const st = snaps.get(pid);
+  if (!st) return;
+  st.stopped = true;
+  clearTimeout(st.timer);
+  snaps.delete(pid);
 }
 
 async function openCamera(p) {
   const dlg = document.getElementById('cam-dialog');
   document.getElementById('cam-title').textContent = p.name + ' — live';
-  const frame = document.getElementById('cam-frame'), msg = document.getElementById('cam-msg');
-  frame.src = 'about:blank'; msg.textContent = 'Connecting…';
+  const live = document.getElementById('cam-live'), msg = document.getElementById('cam-msg');
+  live.removeAttribute('src'); msg.textContent = 'Connecting…';
   dlg.showModal();
   try {
     const info = await api(`/api/printers/${p.id}/camera`);
-    if (info.available) {
-      frame.src = `http://${location.hostname}:${info.port}/stream.html?src=${info.stream}`;
-      msg.textContent = '';
-    } else {
+    if (!info.available) {
       msg.textContent = info.reason || 'Camera not available (is the printer online and go2rtc running?)';
+      return;
     }
+    // The <img> holds the MJPEG connection open; the transcode upstream runs only
+    // while it does, which is why closing the dialog clears src.
+    live.onload = () => { msg.textContent = ''; };
+    live.onerror = () => { msg.textContent = 'Live stream dropped — close and reopen to retry.'; };
+    live.src = info.url;
   } catch (e) { msg.textContent = 'Camera error: ' + e.message; }
 }
-document.getElementById('cam-close').onclick = () => {
-  document.getElementById('cam-frame').src = 'about:blank';
+function closeCamera() {
+  const live = document.getElementById('cam-live');
+  live.removeAttribute('src');            // drops the stream connection
   document.getElementById('cam-dialog').close();
-};
+}
+document.getElementById('cam-close').onclick = closeCamera;
+// Esc closes a <dialog> without going through the button, and the stream would
+// otherwise keep running in the background.
+document.getElementById('cam-dialog').addEventListener('close', () =>
+  document.getElementById('cam-live').removeAttribute('src'));
 
 async function refresh() {
   try {
     const printers = await api('/api/printers');
     const ids = new Set(printers.map(p => p.id));
-    for (const [id, el] of cards) if (!ids.has(id)) { el.remove(); cards.delete(id); }
+    for (const [id, el] of cards) if (!ids.has(id)) { stopSnapshots(id); el.remove(); cards.delete(id); }
     printers.forEach(renderCard);
   } catch (e) { /* transient */ }
 }
@@ -256,6 +427,23 @@ async function syncPrinter(id, btn) {
     btn.textContent = '✗ Failed';
   }
   setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 1500);
+}
+
+// Clear a printer's alerts (#30). This is the touchscreen's "Clear": it drops the
+// printer's latched print-error / FAILED state. An HMS alert that describes a live
+// condition (door open, spool runout) reappears on the next report until the
+// condition itself is dealt with — the button is not a way to mute a real problem.
+async function clearAlerts(id, btn) {
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Clearing…';
+  try {
+    await api(`/api/printers/${id}/command`, { method: 'POST', body: JSON.stringify({ action: 'clear_errors' }) });
+    btn.textContent = '✓ Cleared';
+  } catch (e) {
+    btn.textContent = '✗ ' + e.message;
+  }
+  setTimeout(() => { btn.textContent = orig; btn.disabled = false; refresh(); }, 1800);
 }
 
 // Rename dialog
@@ -288,9 +476,16 @@ document.getElementById('rename-form').addEventListener('submit', async (ev) => 
 
 // Add dialog
 const dialog = document.getElementById('add-dialog');
-document.getElementById('add-btn').onclick = () => dialog.showModal();
-document.getElementById('add-form').addEventListener('submit', async (ev) => {
-  if (ev.submitter && ev.submitter.value !== 'ok') return;
+const addForm = document.getElementById('add-form');
+document.getElementById('add-btn').onclick = () => {
+  // Open clean: a cancelled half-filled attempt shouldn't come back, and neither
+  // should the error from the last failed one.
+  addForm.reset();
+  document.getElementById('add-error').style.display = 'none';
+  dialog.showModal();
+};
+document.getElementById('add-cancel').onclick = () => dialog.close();
+addForm.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const fd = new FormData(ev.target);
   const body = Object.fromEntries(fd.entries());

@@ -69,24 +69,19 @@ period they <em>finished</em> in.</p>
 
 <h2 style="margin-top:26px">Totals per part</h2>
 <div class="tbl-wrap">
-<table class="tbl">
-  <thead><tr><th>Part</th><th>#</th><th>Produced</th><th>Successful prints</th>
+<table class="tbl stack">
+  <thead><tr><th>Part</th><th>#</th><th>Material</th><th>Produced</th><th>Successful prints</th>
     <th>Failed</th><th>Filament</th><th>Print time</th></tr></thead>
   <tbody id="totals-body"></tbody>
 </table>
 </div>
 
 <style>
-.page-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:4px}
-.btn{background:var(--accent);color:#06240f;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
-.btn.ghost{background:var(--panel-2);color:var(--text);border:1px solid var(--border)}
-.btn.sm{padding:4px 9px;font-size:12px}
-.panel{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px;margin-top:14px}
+/* Page-specific only — .btn/.tbl/.tile/.panel/.mat/.page-head come from app.css (#27). */
 .controls{display:flex;flex-direction:column;gap:12px}
 .ctl-row{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}
 .ctl-row label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted)}
 .ctl-row label.inline{flex-direction:row;align-items:center;gap:6px;font-size:13px}
-select,input{background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:7px;font:inherit}
 .presets{gap:8px}
 .picker{position:relative;background:var(--panel-2);border:1px solid var(--border);border-radius:6px}
 .picker>summary{padding:7px 12px;cursor:pointer;font-size:13px;list-style:none}
@@ -97,11 +92,6 @@ select,input{background:var(--panel-2);color:var(--text);border:1px solid var(--
 .picker-head input{flex:1;min-width:0}
 #part-list{max-height:240px;overflow:auto;display:flex;flex-direction:column;gap:4px}
 #part-list label{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--text)}
-.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-top:14px}
-.tile{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px}
-.tile .v{font-size:24px;font-weight:700}
-.tile .v.accent{color:var(--accent)}
-.tile .l{color:var(--muted);font-size:12px;margin-top:2px}
 .chart-panel{padding:16px}
 .chart-head{display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px}
 #chart{width:100%;height:auto;display:block}
@@ -112,10 +102,16 @@ select,input{background:var(--panel-2);color:var(--text);border:1px solid var(--
 .legend .item.off{opacity:.4}
 .legend .sw{width:11px;height:11px;border-radius:3px;flex:none}
 .empty{text-align:center;padding:28px 0}
-.tbl{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px}
-.tbl th{text-align:left;color:var(--muted);font-size:12px;padding:8px;border-bottom:1px solid var(--border)}
-.tbl td{padding:8px;border-bottom:1px solid var(--border)}
-.tbl tfoot td{font-weight:700;border-bottom:0}
+.tbl{margin-top:8px}
+
+@media (max-width:640px){
+  /* Each control gets a full line — a wrapped 5-across row of date/select
+     inputs was unreadable, and the part picker used to overflow the screen. */
+  .ctl-row{flex-direction:column;align-items:stretch}
+  .ctl-row label{width:100%}
+  .presets{flex-direction:row;flex-wrap:wrap}
+  .picker-body{width:calc(100vw - 60px);max-width:none}
+}
 </style>
 {% endblock %}
 
@@ -134,6 +130,10 @@ const iso=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${Str
 const fmtG=g=>g>=1000?(g/1000).toFixed(2)+' kg':(+g||0).toFixed(0)+' g';
 const fmtH=h=>(+h||0).toFixed(1)+' h';
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// Material comes from the part's files' slice data; "Unmatched prints" has none.
+const matHtml=ms=>(ms&&ms.length)
+  ? ms.map(m=>`<span class="mat">${esc(m)}</span>`).join(' ')
+  : '<span class="muted">—</span>';
 const fmtMetric=(m,v)=>m==='filament_g'?fmtG(v):m==='hours'?fmtH(v):String(v);
 
 let parts=[], report=null;
@@ -188,9 +188,12 @@ async function loadParts(){
 function renderPartList(){
   const term=el('part-search').value.trim().toLowerCase();
   el('part-list').innerHTML=parts
-    .filter(p=>!term||p.name.toLowerCase().includes(term)||(p.number||'').toLowerCase().includes(term))
+    // Material is searchable too, so "asa" narrows the picker to ASA parts.
+    .filter(p=>!term||p.name.toLowerCase().includes(term)||(p.number||'').toLowerCase().includes(term)
+      ||(p.materials||[]).some(m=>m.toLowerCase().includes(term)))
     .map(p=>`<label><input type="checkbox" value="${p.id}" ${state.parts.has(p.id)?'checked':''}>
-      ${esc(p.name)}${p.number?` <span class="muted">${esc(p.number)}</span>`:''}</label>`)
+      ${esc(p.name)}${p.number?` <span class="muted">${esc(p.number)}</span>`:''}
+      ${p.materials&&p.materials.length?matHtml(p.materials):''}</label>`)
     .join('')||'<span class="muted">No parts.</span>';
 }
 
@@ -221,11 +224,17 @@ function render(){
 
   const body=el('totals-body');
   const ordered=[...report.series].sort((a,b)=>b.totals[state.metric]-a.totals[state.metric]);
+  // data-label feeds the mobile card layout, where the header row is hidden.
   body.innerHTML=ordered.length?ordered.map(s=>
-    `<tr><td>${esc(s.name)}</td><td class="muted">${esc(s.number||'')}</td>
-     <td>${s.totals.parts}</td><td>${s.totals.prints}</td><td>${s.totals.failed}</td>
-     <td>${fmtG(s.totals.filament_g)}</td><td>${fmtH(s.totals.hours)}</td></tr>`).join('')
-    :'<tr><td colspan="7" class="muted">Nothing produced in this period.</td></tr>';
+    `<tr><td data-label="Part">${esc(s.name)}</td>
+     <td data-label="#" class="muted">${esc(s.number||'')}</td>
+     <td data-label="Material">${matHtml(s.materials)}</td>
+     <td data-label="Produced">${s.totals.parts}</td>
+     <td data-label="Successful prints">${s.totals.prints}</td>
+     <td data-label="Failed">${s.totals.failed}</td>
+     <td data-label="Filament">${fmtG(s.totals.filament_g)}</td>
+     <td data-label="Print time">${fmtH(s.totals.hours)}</td></tr>`).join('')
+    :'<tr><td colspan="8" class="muted">Nothing produced in this period.</td></tr>';
 
   renderLegend(); drawChart();
 }

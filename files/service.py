@@ -5,23 +5,125 @@ import dataclasses
 import hashlib
 import json
 import logging
+import re
 import uuid
 from pathlib import Path
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, selectinload
 
 from core.config import settings
-from files.models import Part, PrintFile
-from files.schemas import FileUpdate, PartCreate, PartUpdate
+from files.models import Part, PartFolder, PrintFile
+from files.schemas import FileUpdate, FolderCreate, FolderUpdate, PartCreate, PartUpdate
 from files.threemf import parse_3mf
 
 logger = logging.getLogger(__name__)
 
 
+# --- Folders ---
+class FolderError(Exception):
+    """Raised for a folder move/rename the tree can't accept."""
+
+
+def list_folders(db: Session) -> list[PartFolder]:
+    return list(db.scalars(select(PartFolder).order_by(PartFolder.name)))
+
+
+def get_folder(db: Session, folder_id: int) -> PartFolder | None:
+    return db.get(PartFolder, folder_id)
+
+
+def _sibling_name_taken(db: Session, name: str, parent_id: int | None,
+                        exclude_id: int | None = None) -> bool:
+    """Two folders with the same name in the same parent are indistinguishable in
+    the tree. Checked here rather than by a DB constraint — see the migration."""
+    q = select(PartFolder.id).where(
+        func.lower(PartFolder.name) == name.strip().lower(),
+        PartFolder.parent_id.is_(None) if parent_id is None
+        else PartFolder.parent_id == parent_id,
+    )
+    if exclude_id is not None:
+        q = q.where(PartFolder.id != exclude_id)
+    return db.scalar(q) is not None
+
+
+def create_folder(db: Session, data: FolderCreate) -> PartFolder:
+    name = data.name.strip()
+    if not name:
+        raise FolderError("Folder name can't be empty")
+    if data.parent_id is not None and not get_folder(db, data.parent_id):
+        raise FolderError("Parent folder not found")
+    if _sibling_name_taken(db, name, data.parent_id):
+        raise FolderError(f'A folder named "{name}" already exists here')
+    folder = PartFolder(name=name, parent_id=data.parent_id)
+    db.add(folder)
+    db.commit()
+    db.refresh(folder)
+    return folder
+
+
+def descendant_ids(db: Session, folder_id: int) -> set[int]:
+    """Every folder at or below `folder_id`. Iterative, and guarded against a
+    cycle already in the data so a corrupt row can't hang a request."""
+    children: dict[int | None, list[int]] = {}
+    for fid, parent in db.execute(select(PartFolder.id, PartFolder.parent_id)):
+        children.setdefault(parent, []).append(fid)
+    out: set[int] = set()
+    stack = [folder_id]
+    while stack:
+        current = stack.pop()
+        if current in out:
+            continue
+        out.add(current)
+        stack.extend(children.get(current, []))
+    return out
+
+
+def update_folder(db: Session, folder: PartFolder, data: FolderUpdate) -> PartFolder:
+    payload = data.model_dump(exclude_unset=True)
+    parent_id = payload.get("parent_id", folder.parent_id)
+    name = (payload.get("name") or folder.name).strip()
+    if not name:
+        raise FolderError("Folder name can't be empty")
+    if parent_id is not None:
+        if not get_folder(db, parent_id):
+            raise FolderError("Parent folder not found")
+        # A folder can't live inside itself or one of its own descendants — that
+        # detaches the whole subtree from the root and it disappears from the UI.
+        if parent_id in descendant_ids(db, folder.id):
+            raise FolderError("A folder can't be moved inside itself")
+    if _sibling_name_taken(db, name, parent_id, exclude_id=folder.id):
+        raise FolderError(f'A folder named "{name}" already exists there')
+    folder.name = name
+    folder.parent_id = parent_id
+    db.commit()
+    db.refresh(folder)
+    return folder
+
+
+def delete_folder(db: Session, folder: PartFolder) -> None:
+    """Delete a folder, keeping everything that was inside it.
+
+    Parts in it become unfiled; sub-folders move up to the deleted folder's own
+    parent rather than to the root, so deleting one level of a deep tree doesn't
+    flatten the rest of it.
+    """
+    parent_id = folder.parent_id
+    for child in list(db.scalars(
+            select(PartFolder).where(PartFolder.parent_id == folder.id))):
+        child.parent_id = parent_id
+    for part in list(db.scalars(select(Part).where(Part.folder_id == folder.id))):
+        part.folder_id = None
+    db.delete(folder)
+    db.commit()
+
+
 # --- Parts ---
 def list_parts(db: Session) -> list[Part]:
-    return list(db.scalars(select(Part).order_by(Part.name)))
+    # Files come along because Part.materials reads them; one extra query beats
+    # one per part.
+    return list(db.scalars(
+        select(Part).options(selectinload(Part.files)).order_by(Part.name)))
 
 
 def get_part(db: Session, part_id: int) -> Part | None:
@@ -29,11 +131,16 @@ def get_part(db: Session, part_id: int) -> Part | None:
 
 
 def get_part_by_name(db: Session, name: str) -> Part | None:
-    return db.scalar(select(Part).where(Part.name == name))
+    """Case-insensitive lookup. `Part.name` is UNIQUE, but SQLite compares it
+    case-sensitively, so "Tray clip" and "tray clip" would both be insertable —
+    two parts for one physical object, with the produced totals split across them.
+    Every name lookup goes through here to keep that from happening."""
+    return db.scalar(select(Part).where(func.lower(Part.name) == name.strip().lower()))
 
 
 def create_part(db: Session, data: PartCreate) -> Part:
-    part = Part(name=data.name, number=data.number, description=data.description)
+    part = Part(name=data.name, number=data.number, description=data.description,
+                folder_id=data.folder_id)
     db.add(part)
     db.commit()
     db.refresh(part)
@@ -66,6 +173,83 @@ def stored_path(pf: PrintFile) -> Path:
     return settings.uploads_dir / pf.stored_name
 
 
+# --- Filename -> Part grouping ---
+# A *revision* marker: same part, different slice, so "tray-clip", "tray-clip_v2"
+# and "tray-clip rev3" all group onto one part. Removed wherever it appears, not
+# just at the end — Bambu Studio names come out as "hinge_v2_PETG" as often as
+# "hinge_PETG_v2", and both are the same object. Matched against the whole name
+# rather than per token so a dotted version ("v1.2") survives tokenisation.
+_REVISION = re.compile(
+    r"(?<![A-Za-z0-9])(?:v|ver|rev|revision)[._-]?\d+(?:\.\d+)*(?![A-Za-z0-9])", re.I)
+# Bare words that mark a revision only in last position. "bracket final" is a
+# revision of "bracket", but "final assembly" is a part in its own right — a rule
+# that dropped these anywhere would rename it to "assembly".
+_TRAILING_REVISION_WORD = re.compile(r"^(?:copy|final|rev|new|old)$", re.I)
+# Trailing slicer artefacts. `plate N` is Bambu Studio's export suffix, not part
+# identity — without this every project becomes "<name> plate 1". A multi-plate
+# project whose plates really are different parts needs them reassigned by hand.
+_TRAILING_NOISE = re.compile(
+    r"(?:[\s._-]*\((?:copy\s*)?\d+\)|[\s._-]*(?:plate|plates)[\s._-]*\d+)+\s*$", re.I)
+
+
+def part_name_from_filename(name: str) -> str:
+    """Derive the Part name an upload should group under.
+
+    Extension off, trailing `(2)` / `plate 1` noise off, revision tokens dropped,
+    separators normalised to spaces:
+
+        tray-clip.gcode.3mf        -> "tray clip"
+        tray-clip_v2.gcode.3mf     -> "tray clip"
+        tray-clip-rev3.gcode.3mf   -> "tray clip"
+        tray clip (1).gcode.3mf    -> "tray clip"
+        hinge_v2_PETG.gcode.3mf    -> "hinge PETG"
+        clip_plate_1.gcode.3mf     -> "clip"
+        bracket-final.gcode.3mf    -> "bracket"
+        final assembly.gcode.3mf   -> "final assembly"   (word, not last)
+
+    Case is preserved for display; matching against existing parts is
+    case-insensitive (`get_part_by_name`). Stripping never returns empty — a file
+    called "v2.3mf" keeps "v2", because a part named "" helps nobody.
+    """
+    stem = name.strip()
+    lower = stem.lower()
+    for suffix in (".gcode.3mf", ".3mf", ".gcode"):
+        if lower.endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
+    # Each strip is skipped when it would consume the whole name: a file actually
+    # called "plate_1.gcode.3mf" is better filed as "plate 1" than as "untitled".
+    trimmed = _TRAILING_NOISE.sub("", stem).strip()
+    stem = trimmed or stem
+    trimmed = _REVISION.sub(" ", stem).strip()
+    stem = trimmed or stem
+    tokens = [t for t in re.split(r"[\s._-]+", stem) if t]
+    # Peel trailing revision words, re-checking as it goes ("clip_v2_copy").
+    while len(tokens) > 1 and _TRAILING_REVISION_WORD.match(tokens[-1]):
+        tokens.pop()
+    return " ".join(tokens) or "untitled"
+
+
+def part_for_upload(db: Session, original_filename: str) -> Part:
+    """The Part an upload belongs to, created on first sight of that name.
+
+    Uploads are the only way files enter the library, so deriving the part here
+    means the produced-totals wiring is correct by default instead of depending on
+    someone remembering to set the Part column. A wrong guess costs one dropdown
+    change; a forgotten assignment silently loses the part from every report.
+    New parts are unfiled — folders are placed by hand.
+    """
+    name = part_name_from_filename(original_filename)
+    part = get_part_by_name(db, name)
+    if part:
+        return part
+    part = Part(name=name)
+    db.add(part)
+    db.flush()          # committed with the PrintFile by the caller
+    logger.info("auto-created part %r from upload %r", name, original_filename)
+    return part
+
+
 def _plate_object_count(plates: list[dict], plate_index: int) -> int:
     for p in plates:
         if p.get("index") == plate_index:
@@ -73,8 +257,15 @@ def _plate_object_count(plates: list[dict], plate_index: int) -> int:
     return int(plates[0].get("object_count") or 1) if plates else 1
 
 
-def save_upload(db: Session, original_filename: str, data: bytes) -> PrintFile:
-    """Persist an uploaded .gcode.3mf, parse + verify it, store metadata."""
+def save_upload(db: Session, original_filename: str, data: bytes,
+                auto_part: bool = True) -> PrintFile:
+    """Persist an uploaded .gcode.3mf, parse + verify it, store metadata.
+
+    The file is grouped onto a Part derived from its name (see `part_for_upload`)
+    unless `auto_part` is off. That happens even for a file that fails
+    verification: a bad slice is normally re-exported under the same name, so it
+    lands on the same part instead of leaving a stray one behind.
+    """
     settings.uploads_dir.mkdir(parents=True, exist_ok=True)
     sha = hashlib.sha256(data).hexdigest()
 
@@ -94,6 +285,8 @@ def save_upload(db: Session, original_filename: str, data: bytes) -> PrintFile:
         sha256=sha,
         size_bytes=len(data),
     )
+    if auto_part:
+        pf.part = part_for_upload(db, original_filename)
 
     info = parse_3mf(data)
     if not info.ok:

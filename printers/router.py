@@ -8,6 +8,7 @@ from camera.manager import manager as camera_manager
 from core.database import get_db
 from core.templates import templates
 from printers import service
+from printers import speed as speed_profiles
 from printers.manager import manager
 from printers.schemas import (
     CommandRequest,
@@ -16,11 +17,13 @@ from printers.schemas import (
     PrinterStatus,
     PrinterUpdate,
     PrinterWithStatus,
+    SpeedRequest,
+    SpeedResponse,
 )
 
 router = APIRouter()
 
-_VALID_ACTIONS = {"pause", "resume", "stop", "pushall"}
+_VALID_ACTIONS = {"pause", "resume", "stop", "pushall", "clear_errors"}
 
 
 # --- HTML page ---
@@ -102,3 +105,27 @@ def api_command(printer_id: int, cmd: CommandRequest, db: Session = Depends(get_
     if not ok:
         raise HTTPException(503, "Printer not connected or command failed")
     return {"ok": True, "action": cmd.action}
+
+
+@router.post("/api/printers/{printer_id}/speed", response_model=SpeedResponse)
+def api_set_speed(printer_id: int, req: SpeedRequest,
+                  db: Session = Depends(get_db)):
+    """Set the print-speed profile — `{"level": 1-4}` or `{"step": -1|1}` (#28).
+
+    Its own endpoint rather than another /command action because it carries a
+    value and returns the resulting level, which the flat action list can't.
+    """
+    if not service.get(db, printer_id):
+        raise HTTPException(404, "Printer not found")
+    client = manager.get_client(printer_id)
+    if client is None or not client.connected:
+        raise HTTPException(503, "Printer not connected")
+    level = manager.set_speed(printer_id, level=req.level, step=req.step)
+    if level is None:
+        # Separated from the 503 above deliberately: with a live connection the
+        # only way a step fails is an unknown current level, and "press Sync" is
+        # actionable where "not connected" would just be wrong.
+        raise HTTPException(
+            409, "Printer has not reported its current speed yet — press Sync "
+                 "and try again")
+    return SpeedResponse(level=level, name=speed_profiles.name_for(level))

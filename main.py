@@ -9,7 +9,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -104,6 +104,12 @@ app.include_router(requests_router)
 @app.get("/health")
 def health():
     return {"status": "ok", **version_info()}
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    """Browsers fetch /favicon.ico from the root regardless of the <link> tags."""
+    return FileResponse("static/favicon.ico", media_type="image/x-icon")
 
 
 @app.get("/", response_class=HTMLResponse)

@@ -11,14 +11,32 @@
 </div>
 <div id="upload-status" class="muted" style="min-height:18px"></div>
 
-<div class="tbl-wrap">
-<table class="tbl">
-  <thead><tr>
-    <th></th><th>File</th><th>Part</th><th>Plates</th><th>Objects</th>
-    <th>Filament</th><th>Time</th><th>Verified</th><th></th>
-  </tr></thead>
-  <tbody id="files-body"></tbody>
-</table>
+<div class="lib-layout">
+  <!-- Folder tree. Folders hold *parts*; a part's file revisions come with it,
+       so there is one tree instead of two that could disagree. -->
+  <aside class="folders panel">
+    <div class="folders-head">
+      <h2>Folders</h2>
+      <button id="new-folder" class="icon-btn" title="New folder">+</button>
+    </div>
+    <div id="folder-tree"></div>
+    <p class="folders-hint muted">Drag a part or folder onto a folder to move it.</p>
+  </aside>
+
+  <div class="lib-main">
+    <div id="folder-crumb" class="muted"></div>
+    <div class="tbl-wrap">
+    <!-- `stack`: one card per file on a phone — the row is interactive, so a
+         horizontal scroller made it nearly unusable there (#27). -->
+    <table class="tbl stack">
+      <thead><tr>
+        <th></th><th>File</th><th>Part</th><th>Material</th><th>Plates</th><th>Objects</th>
+        <th>Filament</th><th>Time</th><th>Verified</th><th></th>
+      </tr></thead>
+      <tbody id="files-body"></tbody>
+    </table>
+    </div>
+  </div>
 </div>
 
 <dialog id="parts-dialog">
@@ -28,10 +46,12 @@
       <button id="parts-close" class="icon-btn" title="Close">✕</button>
     </div>
     <p class="parts-explain">
-      A <strong>Part</strong> is a physical object you print. Assign uploaded files to
-      a Part so PrintMe can total how many of each part you've made across the whole
-      fleet. Create one Part per real-world object (e.g. a tray clip), then point its
-      file revisions at it from the <em>Part</em> column.
+      A <strong>Part</strong> is a physical object you print. An upload is filed
+      against a Part taken from its file name — <em>tray-clip_v2.gcode.3mf</em> and
+      <em>tray-clip.gcode.3mf</em> both land on <em>tray clip</em> — so PrintMe can
+      total how many of each part you've made across the whole fleet. Change the
+      <em>Part</em> column on any file if a guess was wrong, and use
+      <strong>folders</strong> to group parts however you like.
     </p>
     <ul id="parts-list"></ul>
     <form id="part-form">
@@ -40,31 +60,51 @@
         <input name="number" placeholder="Part # (optional)">
       </div>
       <input name="description" placeholder="Description (optional)">
+      <div class="part-form-row">
+        <select name="folder_id" id="part-form-folder"></select>
+      </div>
       <div class="dialog-actions"><button class="btn sm">Add part</button></div>
     </form>
   </div>
 </dialog>
 
 <style>
-.page-head{display:flex;align-items:center;justify-content:space-between}
+/* Page-specific only — .btn/.tbl/.badge/.mat/dialog/.page-head come from app.css (#27). */
 .head-actions{display:flex;gap:8px;align-items:center}
-.btn{background:var(--accent);color:#06240f;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
-.btn.ghost{background:var(--panel-2);color:var(--text);border:1px solid var(--border)}
-.btn.sm{padding:5px 10px;font-size:12px}
-.icon-btn{background:transparent;color:var(--muted);border:0;border-radius:6px;padding:3px 6px;font-size:13px;line-height:1;cursor:pointer}
-.icon-btn:hover{background:var(--panel-2);color:var(--text)}
-.tbl{width:100%;border-collapse:collapse;margin-top:14px;font-size:14px}
-.tbl th{text-align:left;color:var(--muted);font-weight:600;font-size:12px;padding:8px;border-bottom:1px solid var(--border)}
-.tbl td{padding:8px;border-bottom:1px solid var(--border);vertical-align:middle}
+.tbl{margin-top:14px}
 .thumb{width:44px;height:44px;border-radius:6px;object-fit:cover;background:var(--panel-2);border:1px solid var(--border)}
-.badge{font-size:11px;padding:2px 8px;border-radius:999px}
-.badge.ok{background:rgba(34,197,94,.15);color:#86efac;border:1px solid var(--accent)}
-.badge.bad{background:rgba(239,68,68,.12);color:#fca5a5;border:1px solid var(--danger)}
 .rowbtns{display:flex;gap:6px;justify-content:flex-end;align-items:center}
 .rowbtns .copies{width:52px}
-select,input{background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px}
-dialog{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:12px;padding:24px;width:460px;max-width:calc(100vw - 32px)}
-dialog::backdrop{background:#000a}
+#parts-dialog{width:460px}
+
+/* Library layout: folder tree beside the file table */
+.lib-layout{display:grid;grid-template-columns:230px minmax(0,1fr);gap:16px;align-items:start;margin-top:6px}
+.lib-main{min-width:0}
+.folders{padding:12px}
+.folders-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+.folders-head h2{margin:0;font-size:14px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.folders-hint{font-size:11px;line-height:1.4;margin:10px 0 0}
+.ftree,.ftree ul{list-style:none;margin:0;padding:0}
+.ftree ul{margin-left:12px;border-left:1px solid var(--border);padding-left:6px}
+.frow{display:flex;align-items:center;gap:4px;padding:4px 6px;border-radius:6px;cursor:pointer;font-size:13px}
+.frow:hover{background:var(--panel-2)}
+.frow.sel{background:var(--panel-2);font-weight:600}
+.frow.drop{outline:2px dashed var(--accent, #60a5fa);outline-offset:-2px}
+.frow .fname-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.frow .fcount{font-size:11px;color:var(--muted);flex-shrink:0}
+.frow .facts{display:none;gap:0;flex-shrink:0}
+.frow:hover .facts,.frow.sel .facts{display:flex}
+.frow .icon-btn{padding:0 3px;font-size:12px;line-height:1}
+.ftoggle{width:12px;flex-shrink:0;text-align:center;color:var(--muted);font-size:10px}
+#folder-crumb{font-size:12px;min-height:16px}
+
+/* Part group rows: file revisions sit under the part they belong to */
+.grp td{background:var(--panel-2);border-top:1px solid var(--border)}
+.grp-inner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;cursor:grab}
+.grp-name{font-weight:600}
+.grp-path{font-size:12px;color:var(--muted)}
+.grp-count{font-size:12px;color:var(--muted)}
+.grp.dragging{opacity:.5}
 
 /* File name cell + inline rename */
 .fname-row{display:flex;align-items:center;gap:6px}
@@ -79,77 +119,318 @@ dialog::backdrop{background:#000a}
 .parts-explain{font-size:13px;color:var(--muted);line-height:1.5;background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin:12px 0}
 .parts-explain strong{color:var(--text)}
 #parts-list{list-style:none;padding:0;margin:0;max-height:300px;overflow:auto}
+.parts-folder{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:10px 0 4px}
 .part-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px}
 .part-item .part-name{font-weight:600}
+.part-item .part-mat{margin-top:4px;font-size:12px}
 .part-item .part-desc{font-size:12px;margin-top:2px}
 .part-actions{display:flex;gap:2px;flex-shrink:0}
 .parts-empty{color:var(--muted);padding:8px 0}
 .part-edit{display:flex;flex-direction:column;gap:6px;width:100%}
 .part-edit-row{display:flex;gap:6px}
-.part-edit input{flex:1;min-width:0}
+.part-edit input,.part-edit select{flex:1;min-width:0}
 .part-edit .dialog-actions{margin:0}
 #part-form{display:flex;flex-direction:column;gap:8px;margin-top:14px;padding-top:14px;border-top:1px solid var(--border)}
 .part-form-row{display:flex;gap:8px}
 .part-form-row input[name=name]{flex:2}
 .part-form-row input[name=number]{flex:1}
-#part-form input{width:100%}
-.dialog-actions{display:flex;justify-content:flex-end;gap:6px;margin-top:4px}
+#part-form input,#part-form select{width:100%}
+
+@media (max-width:900px){
+  /* Tree above the table rather than a 230px column squeezing it. */
+  .lib-layout{grid-template-columns:minmax(0,1fr)}
+}
+@media (max-width:640px){
+  /* The row is interactive (part select, plate, queue-on), so the stacked card
+     gives each control a full line instead of a 60px column. */
+  .rowbtns{flex-wrap:wrap;justify-content:flex-start}
+  /* Each row is its own card down here, so the part group row has to read as a
+     heading above its revisions rather than as another file card. */
+  .tbl.stack tr.grp{background:var(--panel-2);padding:6px 12px;margin-bottom:6px}
+  .grp-inner{cursor:default}
+  .part-form-row{flex-direction:column}
+  .part-item{flex-wrap:wrap}
+}
 </style>
 {% endblock %}
 
 {% block scripts %}
 <script>
-let parts = [], printers = [], files = [];
+let parts = [], printers = [], files = [], folders = [];
+// Which folder the table is filtered to: 'all', 'unfiled', or a folder id.
+let selected = 'all';
+const collapsed = new Set();      // folder ids whose children are hidden
 const fmtTime = s => !s ? '—' : (s>=3600? Math.floor(s/3600)+'h '+Math.round(s%3600/60)+'m' : Math.round(s/60)+'m');
 const fmtSize = b => (b/1048576).toFixed(1)+' MB';
 const baseName = n => n.replace(/\.gcode\.3mf$/i,'').replace(/\.3mf$/i,'');
+const esc = s => String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// Material chips. The list comes out of the 3mf, so it's escaped like any other
+// file-supplied string; a multi-filament plate shows every type it uses.
+const matHtml = ms => (ms && ms.length)
+  ? ms.map(m => `<span class="mat">${esc(m)}</span>`).join(' ')
+  : '<span class="muted">—</span>';
 
 async function loadAll() {
-  [parts, printers] = await Promise.all([api('/api/parts'), api('/api/printers')]);
+  [parts, printers, folders] = await Promise.all(
+    [api('/api/parts'), api('/api/printers'), api('/api/folders')]);
   files = await api('/api/files');
+  // A folder deleted in another tab would otherwise leave the table filtered to
+  // nothing with no way back.
+  if (selected !== 'all' && selected !== 'unfiled' && !folders.some(f => f.id === selected))
+    selected = 'all';
+  renderTree();
   renderFiles();
 }
 
+// --- Folder tree ---
+const childFolders = pid => folders.filter(f => f.parent_id === pid)
+  .sort((a,b) => a.name.localeCompare(b.name));
+
+// Every folder at or below `id`, so selecting a parent shows the whole subtree.
+function subtree(id) {
+  const out = new Set([id]);
+  const walk = p => childFolders(p).forEach(c => { out.add(c.id); walk(c.id); });
+  walk(id);
+  return out;
+}
+
+function folderPath(id) {
+  const names = [];
+  let cur = folders.find(f => f.id === id);
+  // `seen` guards against a parent cycle the API refuses to create but a hand-
+  // edited DB could still contain — a hung page is a worse failure than a stub.
+  const seen = new Set();
+  while (cur && !seen.has(cur.id)) { seen.add(cur.id); names.unshift(cur.name); cur = folders.find(f => f.id === cur.parent_id); }
+  return names.join(' / ');
+}
+
+// File count for a folder subtree — what the tree is really browsing.
+function countIn(ids) {
+  const pids = new Set(parts.filter(p => ids === 'unfiled' ? !p.folder_id : ids.has(p.folder_id)).map(p => p.id));
+  return files.filter(f => pids.has(f.part_id)).length;
+}
+
+function renderTree() {
+  const host = document.getElementById('folder-tree');
+  const unfiledCount = countIn('unfiled') + files.filter(f => !f.part_id).length;
+  const build = pid => {
+    const kids = childFolders(pid);
+    if (!kids.length) return '';
+    return `<ul>${kids.map(f => {
+      const hasKids = childFolders(f.id).length > 0;
+      const open = !collapsed.has(f.id);
+      return `<li>
+        <div class="frow ${selected===f.id?'sel':''}" data-folder="${f.id}" draggable="true">
+          <span class="ftoggle" data-toggle="${f.id}">${hasKids?(open?'▾':'▸'):''}</span>
+          <span class="fname-t" title="${esc(folderPath(f.id))}">${esc(f.name)}</span>
+          <span class="fcount">${countIn(subtree(f.id))}</span>
+          <span class="facts">
+            <button class="icon-btn" data-add="${f.id}" title="New sub-folder">+</button>
+            <button class="icon-btn" data-ren="${f.id}" title="Rename">✎</button>
+            <button class="icon-btn" data-del="${f.id}" title="Delete folder">✕</button>
+          </span>
+        </div>${open?build(f.id):''}</li>`;
+    }).join('')}</ul>`;
+  };
+  host.innerHTML = `<ul class="ftree">
+    <li><div class="frow ${selected==='all'?'sel':''}" data-folder="all">
+      <span class="ftoggle"></span><span class="fname-t">All files</span>
+      <span class="fcount">${files.length}</span></div></li>
+    </ul>${build(null)}<ul class="ftree">
+    <li><div class="frow ${selected==='unfiled'?'sel':''}" data-folder="unfiled">
+      <span class="ftoggle"></span><span class="fname-t">Unfiled</span>
+      <span class="fcount">${unfiledCount}</span></div></li>
+    </ul>`;
+  wireTree(host);
+}
+
+function wireTree(host) {
+  host.querySelectorAll('.frow').forEach(row => {
+    const raw = row.dataset.folder;
+    const id = (raw === 'all' || raw === 'unfiled') ? raw : +raw;
+    row.onclick = e => {
+      // Action buttons and the collapse chevron aren't selections.
+      if (e.target.closest('button') || e.target.dataset.toggle) return;
+      selected = id; renderTree(); renderFiles();
+    };
+    // Drop target: dragged parts get filed here, dragged folders re-parented.
+    // 'All files' and 'Unfiled' mean "no folder" / "top level".
+    row.ondragover = e => { e.preventDefault(); row.classList.add('drop'); };
+    row.ondragleave = () => row.classList.remove('drop');
+    row.ondrop = async e => {
+      e.preventDefault(); row.classList.remove('drop');
+      const target = (raw === 'all' || raw === 'unfiled') ? null : +raw;
+      const partId = e.dataTransfer.getData('printme/part');
+      const folderId = e.dataTransfer.getData('printme/folder');
+      try {
+        if (partId) {
+          const p = parts.find(x => x.id === +partId);
+          if (!p) { await loadAll(); return; }   // deleted under us
+          await api(`/api/parts/${+partId}`, {method:'PUT', body:JSON.stringify({
+            name: p.name, number: p.number, description: p.description, folder_id: target})});
+        } else if (folderId && +folderId !== target) {
+          await api(`/api/folders/${+folderId}`, {method:'PUT',
+            body:JSON.stringify({parent_id: target})});
+        } else return;
+        await loadAll();
+      } catch(err){ alert(err.message); }
+    };
+  });
+  host.querySelectorAll('.frow[draggable]').forEach(row => {
+    row.ondragstart = e => e.dataTransfer.setData('printme/folder', row.dataset.folder);
+  });
+  host.querySelectorAll('[data-toggle]').forEach(t => t.onclick = e => {
+    e.stopPropagation();
+    const id = +t.dataset.toggle;
+    collapsed.has(id) ? collapsed.delete(id) : collapsed.add(id);
+    renderTree();
+  });
+  host.querySelectorAll('[data-add]').forEach(b => b.onclick = e => {
+    e.stopPropagation(); newFolder(+b.dataset.add);
+  });
+  host.querySelectorAll('[data-ren]').forEach(b => b.onclick = async e => {
+    e.stopPropagation();
+    const f = folders.find(x => x.id === +b.dataset.ren);
+    const name = prompt('Rename folder', f.name);
+    if (name === null || !name.trim()) return;
+    try { await api(`/api/folders/${f.id}`, {method:'PUT', body:JSON.stringify({name:name.trim()})}); await loadAll(); }
+    catch(err){ alert(err.message); }
+  });
+  host.querySelectorAll('[data-del]').forEach(b => b.onclick = async e => {
+    e.stopPropagation();
+    const f = folders.find(x => x.id === +b.dataset.del);
+    if (!confirm(`Delete folder "${f.name}"? Parts inside become unfiled and sub-folders move up one level — nothing is deleted.`)) return;
+    try { await api(`/api/folders/${f.id}`, {method:'DELETE'}); await loadAll(); }
+    catch(err){ alert(err.message); }
+  });
+}
+
+async function newFolder(parentId) {
+  const name = prompt(parentId ? 'New sub-folder name' : 'New folder name');
+  if (name === null || !name.trim()) return;
+  try {
+    await api('/api/folders', {method:'POST',
+      body:JSON.stringify({name:name.trim(), parent_id: parentId})});
+    if (parentId) collapsed.delete(parentId);
+    await loadAll();
+  } catch(err){ alert(err.message); }
+}
+document.getElementById('new-folder').onclick = () => newFolder(null);
+
+// --- Files table ---
 function partOptions(sel) {
   return ['<option value="">— unassigned —</option>']
-    .concat(parts.map(p => `<option value="${p.id}" ${p.id===sel?'selected':''}>${p.name}${p.number?' ('+p.number+')':''}</option>`))
+    .concat(parts.slice().sort((a,b) => a.name.localeCompare(b.name)).map(p =>
+      `<option value="${p.id}" ${p.id===sel?'selected':''}>${esc(p.name)}${p.number?' ('+esc(p.number)+')':''}</option>`))
     .join('');
+}
+
+function folderOptions(sel) {
+  const opts = [`<option value="" ${!sel?'selected':''}>— unfiled —</option>`];
+  // Non-breaking spaces for the indent: a browser collapses ordinary ones inside
+  // an <option>, which would make the nesting invisible.
+  const walk = (pid, depth) => childFolders(pid).forEach(f => {
+    opts.push(`<option value="${f.id}" ${f.id===sel?'selected':''}>${'  '.repeat(depth)}${esc(f.name)}</option>`);
+    walk(f.id, depth+1);
+  });
+  walk(null, 0);
+  return opts.join('');
+}
+
+// The files the current folder selection is asking for, grouped by part so a
+// part's revisions read as one block.
+function visibleGroups() {
+  const byId = new Map(parts.map(p => [p.id, p]));
+  const ids = (selected === 'all' || selected === 'unfiled') ? selected : subtree(selected);
+  const wanted = f => {
+    const p = byId.get(f.part_id);
+    if (ids === 'all') return true;
+    if (ids === 'unfiled') return !p || !p.folder_id;   // no part counts as unfiled
+    return p && ids.has(p.folder_id);
+  };
+  const groups = new Map();
+  for (const f of files.filter(wanted)) {
+    const key = f.part_id || 0;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(f);
+  }
+  // Parts A–Z; files with no part last, since they're the ones needing attention.
+  return [...groups.entries()]
+    .map(([pid, fs]) => ({part: byId.get(pid) || null, files: fs}))
+    .sort((a,b) => !a.part ? 1 : !b.part ? -1 : a.part.name.localeCompare(b.part.name));
 }
 
 function renderFiles() {
   const body = document.getElementById('files-body');
+  const crumb = document.getElementById('folder-crumb');
+  crumb.textContent = selected === 'all' ? '' :
+    selected === 'unfiled' ? 'Unfiled' : folderPath(selected);
   body.innerHTML = '';
-  if (!files.length) { body.innerHTML = '<tr><td colspan="9" class="muted">No files yet — upload a .gcode.3mf.</td></tr>'; return; }
-  for (const f of files) {
-    const fil = (f.total_weight_g||0).toFixed(1)+' g';
-    // Cache-buster keyed on the content hash so a replaced file never shows a stale preview.
-    const thumbSrc = `/api/files/${f.id}/thumbnail?v=${(f.sha256||'').slice(0,8)}`;
-    const tr = document.createElement('tr');
-    tr.innerHTML = `
-      <td>${f.verified?`<img class="thumb" src="${thumbSrc}" onerror="this.style.visibility='hidden'">`:'<div class="thumb"></div>'}</td>
-      <td>
-        <div class="fname-row"><span class="fname">${f.original_filename}</span>
-          <button class="icon-btn rename" data-fid="${f.id}" title="Rename">✎</button></div>
-        <div class="muted">${fmtSize(f.size_bytes)}</div>${f.verify_error?`<div class="ferr">${f.verify_error}</div>`:''}</td>
-      <td><select data-fid="${f.id}" class="part-sel">${partOptions(f.part_id)}</select></td>
-      <td>${f.plate_count||'—'}</td>
-      <td>${f.total_objects||'—'}</td>
-      <td>${f.verified?fil:'—'}</td>
-      <td>${fmtTime(f.total_time_s)}</td>
-      <td>${f.verified?'<span class="badge ok">verified</span>':'<span class="badge bad">failed</span>'}</td>
-      <td><div class="rowbtns">
-        <input class="copies" type="number" min="1" max="99" value="1" title="Copies" ${f.verified?'':'disabled'}>
-        <select class="send-sel" data-fid="${f.id}" ${f.verified?'':'disabled'}>
-          <option value="">Queue on…</option>
-          <option value="general">General queue</option>
-          ${printers.map(p=>`<option value="${p.id}">${p.name}</option>`).join('')}
-        </select>
-        <button class="btn sm ghost del" data-fid="${f.id}">✕</button>
-      </div></td>`;
-    body.appendChild(tr);
+  const groups = visibleGroups();
+  if (!groups.length) {
+    body.innerHTML = files.length
+      ? '<tr><td colspan="10" class="muted">Nothing in this folder yet — drag a part onto it, or pick another folder.</td></tr>'
+      : '<tr><td colspan="10" class="muted">No files yet — upload a .gcode.3mf.</td></tr>';
+    return;
   }
-  body.querySelectorAll('.part-sel').forEach(s => s.onchange = () =>
-    api(`/api/files/${s.dataset.fid}`, {method:'PATCH', body:JSON.stringify({part_id: s.value?+s.value:null})}));
+  for (const g of groups) {
+    const head = document.createElement('tr');
+    head.className = 'grp';
+    const path = g.part && g.part.folder_id ? folderPath(g.part.folder_id) : '';
+    head.innerHTML = `<td colspan="10"><div class="grp-inner" ${g.part?`draggable="true" data-pid="${g.part.id}" title="Drag onto a folder to file this part"`:''}>
+      <span class="grp-name">${g.part ? esc(g.part.name) + (g.part.number?` <span class="muted">#${esc(g.part.number)}</span>`:'') : 'No part assigned'}</span>
+      ${path?`<span class="grp-path">${esc(path)}</span>`:''}
+      <span class="grp-count">${g.files.length} file${g.files.length===1?'':'s'}</span>
+      ${g.part?matHtml(g.part.materials):''}</div></td>`;
+    body.appendChild(head);
+
+    for (const f of g.files) {
+      const fil = (f.total_weight_g||0).toFixed(1)+' g';
+      // Cache-buster keyed on the content hash so a replaced file never shows a stale preview.
+      const thumbSrc = `/api/files/${f.id}/thumbnail?v=${(f.sha256||'').slice(0,8)}`;
+      const tr = document.createElement('tr');
+      // data-label feeds the mobile card layout, where the header row is hidden.
+      tr.innerHTML = `
+        <td>${f.verified?`<img class="thumb" src="${thumbSrc}" onerror="this.style.visibility='hidden'">`:'<div class="thumb"></div>'}</td>
+        <td data-label="File">
+          <div class="fname-row"><span class="fname">${esc(f.original_filename)}</span>
+            <button class="icon-btn rename" data-fid="${f.id}" title="Rename">✎</button></div>
+          <div class="muted">${fmtSize(f.size_bytes)}</div>${f.verify_error?`<div class="ferr">${esc(f.verify_error)}</div>`:''}</td>
+        <td data-label="Part"><select data-fid="${f.id}" class="part-sel">${partOptions(f.part_id)}</select></td>
+        <td data-label="Material">${matHtml(f.materials)}</td>
+        <td data-label="Plates">${f.plate_count||'—'}</td>
+        <td data-label="Objects">${f.total_objects||'—'}</td>
+        <td data-label="Filament">${f.verified?fil:'—'}</td>
+        <td data-label="Time">${fmtTime(f.total_time_s)}</td>
+        <td data-label="Verified">${f.verified?'<span class="badge ok">verified</span>':'<span class="badge bad">failed</span>'}</td>
+        <td><div class="rowbtns">
+          <input class="copies" type="number" min="1" max="99" value="1" title="Copies" ${f.verified?'':'disabled'}>
+          <select class="send-sel" data-fid="${f.id}" ${f.verified?'':'disabled'}>
+            <option value="">Queue on…</option>
+            <option value="general">General queue</option>
+            ${printers.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}
+          </select>
+          <button class="btn sm ghost del" data-fid="${f.id}">✕</button>
+        </div></td>`;
+      body.appendChild(tr);
+    }
+  }
+  // Dragging a part group onto a folder files the part (and its revisions with it).
+  body.querySelectorAll('[data-pid]').forEach(el => {
+    el.ondragstart = e => {
+      e.dataTransfer.setData('printme/part', el.dataset.pid);
+      el.closest('tr').classList.add('dragging');
+    };
+    el.ondragend = () => el.closest('tr').classList.remove('dragging');
+  });
+  // Reassigning a file re-groups it, so reload rather than patch in place.
+  body.querySelectorAll('.part-sel').forEach(s => s.onchange = async () => {
+    try {
+      await api(`/api/files/${s.dataset.fid}`, {method:'PATCH',
+        body:JSON.stringify({part_id: s.value?+s.value:null})});
+      await loadAll();
+    } catch(e){ setStatus('✗ '+e.message); }
+  });
   body.querySelectorAll('.rename').forEach(b => b.onclick = () =>
     startRename(files.find(f => f.id === +b.dataset.fid), b));
   // "Queue on…" — queues job(s) onto a printer, or the general queue (#15/#16).
@@ -180,6 +461,8 @@ function renderFiles() {
 }
 
 // Inline rename of a file's display / transfer name (extension kept server-side).
+// The part it's filed under does *not* follow the new name — the file is already
+// grouped, and silently re-filing it on rename would move print history around.
 function startRename(f, btn) {
   if (!f) return;
   const cell = btn.closest('td');
@@ -231,45 +514,70 @@ document.getElementById('part-form').addEventListener('submit', async (e) => {
   const fd = new FormData(e.target);
   const payload = Object.fromEntries(fd);
   for (const k of ['number','description']) if (!payload[k]) delete payload[k];
-  try { await api('/api/parts', {method:'POST', body:JSON.stringify(payload)}); e.target.reset(); parts = await api('/api/parts'); renderParts(); loadAll(); }
+  payload.folder_id = payload.folder_id ? +payload.folder_id : null;
+  try { await api('/api/parts', {method:'POST', body:JSON.stringify(payload)}); e.target.reset(); await loadAll(); renderParts(); }
   catch(err){ alert(err.message); }
 });
 
 function renderParts(){
   const ul = document.getElementById('parts-list');
+  // Folder select on the add-part form, so a new part can be filed immediately.
+  document.getElementById('part-form-folder').innerHTML = folderOptions(null);
   ul.innerHTML = '';
-  if (!parts.length) { ul.innerHTML = '<li class="parts-empty">No parts yet — add one below.</li>'; return; }
+  if (!parts.length) { ul.innerHTML = '<li class="parts-empty">No parts yet — upload a file, or add one below.</li>'; return; }
+  // Grouped by folder so the dialog matches the tree; unfiled parts last.
+  const groups = new Map([[null, []]]);
   parts.forEach(p => {
-    const li = document.createElement('li');
-    li.className = 'part-item';
-    li.innerHTML = `
-      <div class="part-info">
-        <div class="part-name">${p.name}${p.number?` <span class="muted">#${p.number}</span>`:''}</div>
-        ${p.description?`<div class="part-desc muted">${p.description}</div>`:''}
-      </div>
-      <div class="part-actions">
-        <button class="icon-btn edit" title="Edit">✎</button>
-        <button class="icon-btn del" title="Delete">✕</button>
-      </div>`;
-    li.querySelector('.edit').onclick = () => startEditPart(p, li);
-    li.querySelector('.del').onclick = async () => {
-      if(!confirm(`Delete part "${p.name}"? Files stay but become unassigned.`)) return;
-      await api(`/api/parts/${p.id}`, {method:'DELETE'}); parts = await api('/api/parts'); renderParts(); loadAll();
-    };
-    ul.appendChild(li);
+    const k = p.folder_id || null;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(p);
   });
+  const keys = [...groups.keys()].filter(k => groups.get(k).length)
+    .sort((a,b) => a === null ? 1 : b === null ? -1 : folderPath(a).localeCompare(folderPath(b)));
+  for (const key of keys) {
+    const h = document.createElement('li');
+    h.className = 'parts-folder';
+    h.textContent = key === null ? 'Unfiled' : folderPath(key);
+    ul.appendChild(h);
+    groups.get(key).forEach(p => ul.appendChild(partItem(p)));
+  }
 }
 
-// Inline edit of an existing part (name / number / description) via PUT.
+function partItem(p) {
+  const li = document.createElement('li');
+  li.className = 'part-item';
+  li.innerHTML = `
+    <div class="part-info">
+      <div class="part-name">${esc(p.name)}${p.number?` <span class="muted">#${esc(p.number)}</span>`:''}</div>
+      <div class="part-mat">${p.materials && p.materials.length
+        ? matHtml(p.materials)
+        : '<span class="muted">material unknown — assign a file</span>'}</div>
+      ${p.description?`<div class="part-desc muted">${esc(p.description)}</div>`:''}
+    </div>
+    <div class="part-actions">
+      <button class="icon-btn edit" title="Edit">✎</button>
+      <button class="icon-btn del" title="Delete">✕</button>
+    </div>`;
+  li.querySelector('.edit').onclick = () => startEditPart(p, li);
+  li.querySelector('.del').onclick = async () => {
+    if(!confirm(`Delete part "${p.name}"? Files stay but become unassigned.`)) return;
+    await api(`/api/parts/${p.id}`, {method:'DELETE'}); await loadAll(); renderParts();
+  };
+  return li;
+}
+
+// Inline edit of an existing part (name / number / description / folder) via PUT.
+// The folder select is the keyboard/touch route to what dragging does in the tree.
 function startEditPart(p, li){
   const name = document.createElement('input'); name.placeholder = 'Part name'; name.value = p.name;
   const number = document.createElement('input'); number.placeholder = 'Part #'; number.value = p.number || '';
   const desc = document.createElement('input'); desc.placeholder = 'Description'; desc.value = p.description || '';
+  const folder = document.createElement('select'); folder.innerHTML = folderOptions(p.folder_id);
   const save = document.createElement('button'); save.className = 'btn sm'; save.textContent = 'Save';
   const cancel = document.createElement('button'); cancel.className = 'btn sm ghost'; cancel.textContent = 'Cancel';
   const row = document.createElement('div'); row.className = 'part-edit-row'; row.append(name, number);
   const actions = document.createElement('div'); actions.className = 'dialog-actions'; actions.append(cancel, save);
-  const wrap = document.createElement('div'); wrap.className = 'part-edit'; wrap.append(row, desc, actions);
+  const wrap = document.createElement('div'); wrap.className = 'part-edit'; wrap.append(row, desc, folder, actions);
   li.innerHTML = ''; li.appendChild(wrap);
   name.focus(); name.select();
   const doSave = async () => {
@@ -280,8 +588,9 @@ function startEditPart(p, li){
         name: name.value.trim(),
         number: number.value.trim() || null,
         description: desc.value.trim() || null,
+        folder_id: folder.value ? +folder.value : null,
       })});
-      parts = await api('/api/parts'); renderParts(); loadAll();
+      await loadAll(); renderParts();
     } catch(e){ alert(e.message); renderParts(); }
   };
   save.onclick = doSave;

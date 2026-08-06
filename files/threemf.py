@@ -69,6 +69,30 @@ def _int(v):
         return None
 
 
+def materials_of(plates: list[dict], selected_plate: int | None = None) -> list[str]:
+    """Distinct filament types on `selected_plate` ("PLA", "ASA", "PETG-CF"…).
+
+    Takes the serialized plate dicts (the shape stored in `PrintFile.plates_json`)
+    so the material is always read back from the slicer's own `slice_info.config`
+    rather than from a field a human has to keep in sync with the file.
+
+    Only the selected plate counts — that's the one that actually prints — but an
+    unknown index falls back to every plate rather than reporting no material.
+    Filaments the plate maps but never extrudes (used_g 0) are left out.
+    """
+    chosen = [p for p in plates if p.get("index") == selected_plate] or plates
+    out: list[str] = []
+    for plate in chosen:
+        for fil in plate.get("filaments") or []:
+            mat = (fil.get("type") or "").strip().upper()
+            used = fil.get("used_g")
+            if not mat or (used is not None and used <= 0):
+                continue
+            if mat not in out:
+                out.append(mat)
+    return out
+
+
 def parse_3mf(source: str | Path | bytes) -> ThreeMFInfo:
     info = ThreeMFInfo()
     try:

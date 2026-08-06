@@ -9,13 +9,15 @@ from __future__ import annotations
 import json
 import logging
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import NamedTuple
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from files.models import PrintFile
+from files import service as files_service
+from files.models import Part, PrintFile
+from files.schemas import PartCreate
 from files.service import stored_path
 from jobs.models import (
     ACTIVE_STATES,
@@ -24,6 +26,7 @@ from jobs.models import (
     PRINTING,
     QUEUED,
     SOURCE_EXTERNAL,
+    SOURCE_MANUAL,
     STARTING,
     SUCCESS,
     Job,
@@ -533,13 +536,15 @@ def record_external_start(db: Session, printer_id: int, status) -> Job:
 
 
 def update_log(db: Session, job: Job, filament_g: float | None = None,
-               note: str | None = None, clear_filament: bool = False) -> Job:
+               note: str | None = None, clear_filament: bool = False,
+               material: str | None = None) -> Job:
     """Edit the log-book fields of a job (#22).
 
     Filament is the reason this exists: Bambu's LAN protocol never reports
     grams consumed, so an external print that matched no library file has no
     weight until someone types it in. `clear_filament` reverts to deriving the
-    weight from the linked file.
+    weight from the linked file. `material` is the same idea for the filament
+    *type* on a hand-logged print (#31); "" clears it back to the part's files.
     """
     if clear_filament:
         job.filament_g = None
@@ -549,8 +554,163 @@ def update_log(db: Session, job: Job, filament_g: float | None = None,
         job.filament_g = filament_g
     if note is not None:
         job.note = note.strip() or None
+    if material is not None:
+        job.material = material.strip()[:40] or None
     db.commit()
     db.refresh(job)
+    return job
+
+
+# --- hand-logged historical prints (#31) ---
+# Prints that ran before PrintMe (or on a machine it wasn't watching) exist only
+# in someone's memory or spreadsheet. They're entered as ordinary job rows with
+# `source='manual'`, created already terminal, so the log book and every stats
+# aggregate pick them up with no special-casing. Nothing observed these prints,
+# so unlike a queue job their figures are whatever was entered — which is why
+# they store filament/material on the row rather than leaning on a linked file.
+
+# A back-fill entry stands for one plate run of `quantity` objects. Bounds are
+# sanity guards on typed-in numbers, not real limits.
+MAX_MANUAL_QUANTITY = 10_000
+MAX_MANUAL_MINUTES = 60 * 24 * 30       # a month of wall clock
+# Recorded mid-day so a print long enough to straddle midnight still lands in
+# the bucket for the day it was entered against (reports bucket by ended_at).
+MANUAL_END_HOUR = 12
+
+
+class PartGuess(NamedTuple):
+    """Figures suggested for a hand-logged print of a part, from its newest
+    verified file. All fields are None when the part has no such file."""
+    filament_g: float | None
+    minutes: float | None
+    material: str | None
+    source_file: str | None
+
+
+def newest_verified_file(db: Session, part_id: int) -> PrintFile | None:
+    return db.scalar(
+        select(PrintFile)
+        .where(PrintFile.part_id == part_id, PrintFile.verified.is_(True))
+        .order_by(PrintFile.uploaded_at.desc(), PrintFile.id.desc())
+    )
+
+
+def guess_for_part(db: Session, part_id: int, quantity: int = 1) -> PartGuess:
+    """Suggest filament / print time / material for a past print of this part.
+
+    The part's newest verified file knows what one plate run costs, so the guess
+    is that figure scaled by how many objects are being logged against the
+    plate's own object count: 40 clips off a 4-up plate is ten plate runs' worth
+    of filament and time. It is only ever a *starting* number — the caller can
+    override every field, and both the API and the form show it as editable.
+
+    Lives here rather than in the page's JavaScript so the prefill the user sees
+    and the fallback the API applies can never disagree.
+    """
+    pf = newest_verified_file(db, part_id)
+    if pf is None:
+        return PartGuess(None, None, None, None)
+    per_run = max(1, pf.quantity_per_print or 1)
+    runs = max(1, quantity) / per_run
+    grams = round((pf.total_weight_g or 0.0) * runs, 1) or None
+    minutes = round((pf.total_time_s or 0) / 60 * runs, 1) or None
+    mats = pf.materials
+    return PartGuess(grams, minutes, mats[0] if mats else None,
+                     pf.original_filename)
+
+
+def resolve_part(db: Session, part_id: int | None,
+                 part_name: str | None) -> Part:
+    """The part a hand-logged print credits, creating it if it's new (#31).
+
+    A back-fill is exactly when the part may not be in the library yet — the
+    3mf was never uploaded — so a name with no match creates the part. The
+    lookup is the shared case-insensitive one, so "tray clip" can never become a
+    second part next to "Tray clip" and split the produced total.
+    """
+    if part_id is not None:
+        part = db.get(Part, part_id)
+        if not part:
+            raise JobError("Part not found")
+        return part
+    name = (part_name or "").strip()
+    if not name:
+        raise JobError("Pick a part or give a name for a new one")
+    if len(name) > 120:
+        raise JobError("Part name is too long (120 characters max)")
+    existing = files_service.get_part_by_name(db, name)
+    if existing:
+        return existing
+    return files_service.create_part(db, PartCreate(name=name))
+
+
+def record_manual_print(db: Session, printer_id: int, printed_on: date,
+                        quantity: int, part_id: int | None = None,
+                        part_name: str | None = None,
+                        filament_g: float | None = None,
+                        minutes: float | None = None,
+                        material: str | None = None,
+                        status: str = SUCCESS,
+                        note: str | None = None) -> Job:
+    """Write a log-book row for a print that already happened (#31).
+
+    Anything left as None for filament / time / material falls back to
+    `guess_for_part`, so a caller that only knows "40 of these on P1 in June"
+    still gets usable figures. The date is stored as a real
+    started_at/ended_at pair (end at midday, start backed off by the duration)
+    because that is what stats and the windowed reports aggregate on.
+    """
+    printer = db.get(Printer, printer_id)
+    if not printer:
+        raise JobError("Printer not found")
+    if status not in (SUCCESS, FAILED):
+        raise JobError("A past print is logged as 'success' or 'failed'")
+    if quantity < 0 or quantity > MAX_MANUAL_QUANTITY:
+        raise JobError(f"Quantity must be between 0 and {MAX_MANUAL_QUANTITY}")
+    if printed_on > date.today():
+        raise JobError("That date is in the future")
+    if filament_g is not None and (filament_g < 0 or filament_g > 100_000):
+        raise JobError("Filament must be between 0 and 100000 g")
+    if minutes is not None and (minutes < 0 or minutes > MAX_MANUAL_MINUTES):
+        raise JobError("Print time must be between 0 and 30 days")
+
+    part = resolve_part(db, part_id, part_name)
+    guess = guess_for_part(db, part.id, quantity)
+    if filament_g is None:
+        filament_g = guess.filament_g
+    if minutes is None:
+        minutes = guess.minutes
+    if material is None:
+        material = guess.material
+
+    ended = datetime.combine(printed_on, time(hour=MANUAL_END_HOUR))
+    started = ended - timedelta(minutes=minutes or 0)
+    job = Job(
+        printer_id=printer_id,
+        # No file link: the revision that actually ran may not be in the library
+        # (and may never have been), so the figures live on the row itself.
+        file_id=None,
+        part_id=part.id,
+        plate=1,
+        # A failed print produced nothing, whatever was typed in the box.
+        quantity=quantity if status == SUCCESS else 0,
+        use_ams=False,
+        remote_name=part.name[:255],
+        source=SOURCE_MANUAL,
+        status=status,
+        position=0,
+        seen_running=False,
+        filament_g=filament_g,
+        material=(material or "").strip()[:40] or None,
+        note=(note or "").strip() or None,
+        started_at=started,
+        ended_at=ended,
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    logger.info("logged past print as job %s: part=%s printer=%s qty=%s on %s",
+                job.id, part.name, printer_id, job.quantity, printed_on)
     return job
 
 

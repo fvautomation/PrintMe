@@ -1,3 +1,11 @@
+/* PrintMe — one stylesheet for everything shared.
+ *
+ * Components (.btn, .tbl, .badge, dialog, .panel, .tile) live HERE, not in the
+ * per-page <style> blocks (#27). They used to be copy-pasted into six pages,
+ * which meant every responsive fix had to be made six times and the pages
+ * quietly drifted apart. A page block should now only hold what is genuinely
+ * unique to that page.
+ */
 :root {
   --bg: #0f1216;
   --panel: #181d24;
@@ -18,20 +26,28 @@ body {
 a { color: inherit; text-decoration: none; }
 .muted { color: var(--muted); }
 
+/* ---- Navigation ---------------------------------------------------------- */
 .topbar {
   display: flex; align-items: center; gap: 24px;
   padding: 12px 20px; background: var(--panel);
   border-bottom: 1px solid var(--border);
+  position: sticky; top: 0; z-index: 20;
 }
 .topbar .brand { font-weight: 700; font-size: 18px; color: var(--accent); }
-.nav-links { display: flex; gap: 18px; }
-.nav-links a:hover { color: var(--accent); }
+.nav-links { display: flex; gap: 4px; }
+.nav-links a { padding: 6px 10px; border-radius: 8px; color: var(--muted); }
+.nav-links a:hover { color: var(--text); background: var(--panel-2); }
+/* The page you're on, marked server-side so there's no flash of "nowhere". */
+.nav-links a.active { color: var(--text); background: var(--panel-2); box-shadow: inset 0 -2px 0 var(--accent); }
 .nav-user { margin-left: auto; display: flex; gap: 14px; align-items: center; color: var(--muted); }
 /* Hamburger: hidden on desktop, revealed by the mobile breakpoint below. */
-.nav-burger { display: none; margin-left: auto; font-size: 22px; line-height: 1; cursor: pointer; padding: 2px 8px; color: var(--text); }
+.nav-burger { display: none; margin-left: auto; font-size: 22px; line-height: 1; cursor: pointer;
+  padding: 4px 10px; border-radius: 8px; color: var(--text); user-select: none; }
+.nav-burger:hover { background: var(--panel-2); }
 
 .content { max-width: 1200px; margin: 0 auto; padding: 24px 20px; }
 h1 { font-size: 22px; margin: 0 0 4px; }
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 
 /* Version / build stamp — quick "am I on the latest code?" check on any page. */
 .app-footer {
@@ -42,12 +58,80 @@ h1 { font-size: 22px; margin: 0 0 4px; }
 .app-footer .sha { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; margin-top: 16px; }
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px; margin-top: 14px; }
 
+/* ---- Buttons ------------------------------------------------------------- */
+.btn { background: var(--accent); color: #06240f; border: 0; border-radius: 8px;
+  padding: 8px 14px; font: inherit; font-weight: 600; cursor: pointer; }
+.btn.ghost { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); }
+.btn.sm { padding: 5px 10px; font-size: 12px; }
+.btn.danger { background: var(--danger); color: #fff; }
+.btn:disabled { opacity: .4; cursor: not-allowed; }
+.icon-btn { background: transparent; color: var(--muted); border: 0; border-radius: 6px;
+  padding: 3px 6px; font-size: 13px; line-height: 1; cursor: pointer; }
+.icon-btn:hover { background: var(--panel-2); color: var(--text); }
+
+/* ---- Form controls ------------------------------------------------------- */
+/* Checkboxes/radios keep their native look — the panel background and padding
+   below would turn them into unrecognisable grey squares. */
+select, textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="file"]) {
+  background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+  border-radius: 6px; padding: 7px; font: inherit;
+}
+
+/* ---- Tables -------------------------------------------------------------- */
 /* Wrap any wide table in <div class="tbl-wrap"> so it scrolls instead of forcing
-   the whole page to overflow horizontally on narrow screens. */
+   the whole page to overflow horizontally on narrow screens. Add `stack` to the
+   table itself to get the card treatment on phones (see the mobile block). */
 .tbl-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-/* Never let a fixed-width dialog exceed the viewport on a phone. */
-dialog { max-width: calc(100vw - 32px); }
+.tbl { width: 100%; border-collapse: collapse; font-size: 14px; }
+.tbl th { text-align: left; color: var(--muted); font-weight: 600; font-size: 12px;
+  padding: 8px; border-bottom: 1px solid var(--border); }
+.tbl td { padding: 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.tbl tfoot td { font-weight: 700; border-bottom: 0; }
+
+/* ---- Badges & chips ------------------------------------------------------ */
+.badge { font-size: 11px; padding: 2px 8px; border-radius: 999px;
+  background: var(--panel-2); border: 1px solid var(--border); }
+.badge.ok, .badge.success, .badge.approved {
+  background: rgba(34,197,94,.15); color: #86efac; border-color: var(--accent); }
+.badge.bad, .badge.failed, .badge.rejected {
+  background: rgba(239,68,68,.12); color: #fca5a5; border-color: var(--danger); }
+.badge.pending { background: rgba(234,179,8,.15); color: #fde047; border-color: #eab308; }
+.badge.printing, .badge.starting { background: rgba(59,130,246,.15); color: #93c5fd; border-color: #3b82f6; }
+.badge.external { background: rgba(168,85,247,.15); color: #d8b4fe; border-color: #a855f7; }
+.badge.queued, .badge.cancelled { background: var(--panel-2); color: var(--muted); }
+/* Filament type chip (#24). */
+.mat { font-size: 11px; font-weight: 600; letter-spacing: .02em; padding: 2px 7px; border-radius: 999px;
+  background: var(--panel-2); border: 1px solid var(--border); color: var(--text); white-space: nowrap; }
+
+/* ---- Stat tiles ---------------------------------------------------------- */
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; margin-top: 14px; }
+.tile { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+.tile .v { font-size: 24px; font-weight: 700; }
+.tile .v.accent { color: var(--accent); }
+.tile .l { color: var(--muted); font-size: 12px; margin-top: 2px; }
+
+/* ---- Dialogs ------------------------------------------------------------- */
+dialog {
+  background: var(--panel); color: var(--text); border: 1px solid var(--border);
+  border-radius: 12px; padding: 24px; width: 380px;
+  /* Never let a fixed-width dialog exceed the viewport on a phone. */
+  max-width: calc(100vw - 32px);
+}
+dialog::backdrop { background: #000a; }
+dialog h2 { margin: 0; }
+dialog form { display: flex; flex-direction: column; gap: 12px; }
+dialog label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--muted); }
+dialog .two { display: flex; gap: 10px; }
+dialog .two label { flex: 1; }
+dialog .chk { flex-direction: row; align-items: center; gap: 6px; }
+.dialog-actions { display: flex; gap: 8px; justify-content: flex-end; }
+
+.alert-error {
+  background: rgba(239,68,68,0.12); color: #fca5a5;
+  border: 1px solid var(--danger); padding: 8px 10px; border-radius: 8px; font-size: 13px;
+}
 
 /* ---- Mobile (phones / narrow viewports) ---------------------------------- */
 @media (max-width: 640px) {
@@ -56,23 +140,55 @@ dialog { max-width: calc(100vw - 32px); }
   /* Collapse links + user menu; the CSS-only toggle in base.html reveals them. */
   .nav-links, .nav-user {
     display: none; flex-basis: 100%; flex-direction: column;
-    align-items: flex-start; gap: 12px; margin-left: 0;
+    align-items: stretch; gap: 2px; margin-left: 0;
   }
   .nav-toggle:checked ~ .nav-links,
   .nav-toggle:checked ~ .nav-user { display: flex; }
+  /* Full-width rows: a tap target you can hit walking past a printer. */
+  .nav-links a, .nav-user a { padding: 12px 10px; border-radius: 8px; }
+  .nav-links a.active { box-shadow: inset 2px 0 0 var(--accent); }
+  .nav-user { border-top: 1px solid var(--border); padding-top: 8px;
+    flex-direction: row; justify-content: space-between; align-items: center; }
+
   .content { padding: 16px 14px; }
+  .page-head { flex-wrap: wrap; }
+  h1 { font-size: 20px; }
   /* Bump small buttons to a comfortable touch target. */
   .btn.sm { padding: 8px 12px; font-size: 13px; }
   /* Keep tables legible: let them exceed the viewport and scroll inside .tbl-wrap
      rather than squashing columns into unreadable slivers. */
   .tbl-wrap .tbl { min-width: 640px; }
+
+  /* …except the wide ones, which become one card per row. Labels come from each
+     cell's data-label, since the header row is hidden. */
+  .tbl-wrap .tbl.stack { min-width: 0; }
+  .tbl.stack thead { display: none; }
+  .tbl.stack, .tbl.stack tbody, .tbl.stack tr, .tbl.stack td { display: block; width: 100%; }
+  .tbl.stack tr { background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: 8px 12px; margin-bottom: 10px; }
+  .tbl.stack td { border: 0; padding: 5px 0; display: flex; gap: 12px;
+    align-items: baseline; justify-content: space-between; text-align: right; }
+  .tbl.stack td::before { content: attr(data-label); color: var(--muted); font-size: 12px;
+    text-align: left; flex: none; }
+  /* An empty cell is padding, not information — including a labelled one, which
+     would otherwise render as a lone label with nothing after it. */
+  .tbl.stack td:empty { display: none; }
+  /* Unlabelled cells (thumbnails, button groups) have nothing to sit opposite. */
+  .tbl.stack td:not([data-label]) { justify-content: flex-start; text-align: left; }
+
+  /* iOS zooms the page whenever a focused input is under 16px. */
+  dialog { width: calc(100vw - 24px); padding: 18px; }
+  dialog input, dialog select, dialog textarea { font-size: 16px; padding: 10px; }
+  dialog .two { flex-wrap: wrap; }
+  .dialog-actions { flex-direction: column-reverse; }
+  .dialog-actions .btn { width: 100%; padding: 12px; }
 }
 
 /* Login */
 .login-wrap { min-height: 100vh; display: grid; place-items: center; }
 .login-card {
   background: var(--panel); border: 1px solid var(--border);
-  padding: 32px; border-radius: 12px; width: 320px;
+  padding: 32px; border-radius: 12px; width: 320px; max-width: calc(100vw - 32px);
   display: flex; flex-direction: column; gap: 14px;
 }
 .login-card h1 { color: var(--accent); text-align: center; margin: 0; }
@@ -90,8 +206,4 @@ dialog { max-width: calc(100vw - 32px); }
 .login-card button {
   padding: 10px; border: 0; border-radius: 8px; background: var(--accent);
   color: #06240f; font-weight: 600; cursor: pointer;
-}
-.alert-error {
-  background: rgba(239,68,68,0.12); color: #fca5a5;
-  border: 1px solid var(--danger); padding: 8px 10px; border-radius: 8px; font-size: 13px;
 }

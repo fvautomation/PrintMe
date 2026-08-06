@@ -5,16 +5,35 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict
 
 
+class FolderCreate(BaseModel):
+    name: str
+    parent_id: int | None = None
+
+
+class FolderUpdate(BaseModel):
+    name: str | None = None
+    parent_id: int | None = None
+
+
+class FolderRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    name: str
+    parent_id: int | None
+
+
 class PartCreate(BaseModel):
     name: str
     number: str | None = None
     description: str | None = None
+    folder_id: int | None = None
 
 
 class PartUpdate(BaseModel):
     name: str | None = None
     number: str | None = None
     description: str | None = None
+    folder_id: int | None = None
 
 
 class PartRead(BaseModel):
@@ -23,6 +42,11 @@ class PartRead(BaseModel):
     name: str
     number: str | None
     description: str | None
+    # NULL = unfiled. Folders are organisation only; nothing derives from them.
+    folder_id: int | None = None
+    # Derived from the part's files' slice data, not stored. Empty until a
+    # verified file is assigned to the part.
+    materials: list[str] = []
 
 
 class FileRead(BaseModel):
@@ -42,6 +66,8 @@ class FileRead(BaseModel):
     printer_model_id: str | None
     selected_plate: int
     quantity_per_print: int
+    # Filament types on the selected plate, read back from the 3mf.
+    materials: list[str] = []
 
 
 class FileUpdate(BaseModel):
