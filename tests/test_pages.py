@@ -14,8 +14,25 @@ import pytest
 TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
 PAGES = sorted(TEMPLATES.glob("*.html"))
 
+APP_JS = TEMPLATES.parent / "static" / "js" / "app.js"
+
 BUTTON = re.compile(r"<button\b([^>]*)>(.*?)</button>", re.S | re.I)
 FORM = re.compile(r"<form\b.*?</form>", re.S | re.I)
+# Inline <script> blocks only — a src= script is a separate file, not page code.
+INLINE_SCRIPT = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.S | re.I)
+# Top-level declarations: column 0, which is how every one of these files is
+# written. Anything indented is inside a function and cannot collide.
+TOP_LEVEL_DECL = re.compile(
+    r"^(?:const|let|var|class|function|async\s+function)\s+([A-Za-z_$][\w$]*)",
+    re.M)
+
+
+def _inline_js(page: Path) -> str:
+    return "\n".join(INLINE_SCRIPT.findall(page.read_text(encoding="utf-8")))
+
+
+def _declared_names(js: str) -> set[str]:
+    return set(TOP_LEVEL_DECL.findall(js))
 
 
 @pytest.mark.parametrize("page", PAGES, ids=lambda p: p.name)
@@ -55,6 +72,61 @@ def test_stacked_tables_label_their_cells(page):
     each cell's data-label. A stacked table with unlabelled cells renders as a
     column of context-free values."""
     assert "data-label=" in page.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("page", PAGES, ids=lambda p: p.name)
+def test_no_page_redeclares_a_global_from_app_js(page):
+    """The whole-page killer, and the one that cost the most to find.
+
+    base.html loads static/js/app.js and then the page's inline <script>. Both
+    are classic scripts sharing one global scope, so a page-level
+    `const esc = ...` collides with app.js's `function esc` — and a lexical
+    redeclaration is a SyntaxError raised when the script is *instantiated*, not
+    when the line runs. The browser therefore discards the entire inline block:
+    every handler on the page goes unattached and every button does nothing,
+    while the HTML renders perfectly and the server logs are silent.
+
+    That shipped: four pages kept a local `esc` after the shared one arrived in
+    app.js, which is what stopped uploads and "Log past print" working in
+    production (found through /logs, once browser errors were being captured).
+
+    Function-vs-function is legal, but flagged too: the page's copy silently
+    replaces the shared one for app.js's own callers as well. Either use the
+    shared helper or pick a different name.
+    """
+    shared = _declared_names(APP_JS.read_text(encoding="utf-8"))
+    clashes = sorted(shared & _declared_names(_inline_js(page)))
+    assert not clashes, (
+        f"{page.name} redeclares {clashes} at the top level of its inline "
+        "script, and static/js/app.js already declares them. If either side is "
+        "const/let/class this is a SyntaxError that discards the page's whole "
+        "script block — no handlers, every control dead. Use the shared helper "
+        "or rename.")
+
+
+@pytest.mark.parametrize("page", PAGES, ids=lambda p: p.name)
+def test_a_pages_own_script_blocks_do_not_collide(page):
+    """Same failure, one page: templates with both a content-block and a
+    scripts-block <script> are still two classic scripts in one global scope."""
+    blocks = INLINE_SCRIPT.findall(page.read_text(encoding="utf-8"))
+    seen: dict[str, int] = {}
+    for index, block in enumerate(blocks):
+        for name in _declared_names(block):
+            first = seen.setdefault(name, index)
+            assert first == index, (
+                f"{page.name} declares '{name}' at the top level of two "
+                "separate <script> blocks — a redeclaration error that kills "
+                "the second block.")
+
+
+def test_the_global_helper_guard_is_not_vacuous():
+    """Guard the guard: if app.js stops parsing with this regex (renamed file,
+    reformatted declarations), the two checks above would pass while comparing
+    against an empty set."""
+    shared = _declared_names(APP_JS.read_text(encoding="utf-8"))
+    assert {"esc", "api"} <= shared, (
+        f"app.js's shared globals are not being found (got {sorted(shared)}) — "
+        "the collision guard is comparing against nothing")
 
 
 def test_nav_marks_the_current_page():

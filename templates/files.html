@@ -163,7 +163,10 @@ const collapsed = new Set();      // folder ids whose children are hidden
 const fmtTime = s => !s ? '—' : (s>=3600? Math.floor(s/3600)+'h '+Math.round(s%3600/60)+'m' : Math.round(s/60)+'m');
 const fmtSize = b => (b/1048576).toFixed(1)+' MB';
 const baseName = n => n.replace(/\.gcode\.3mf$/i,'').replace(/\.3mf$/i,'');
-const esc = s => String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// esc() is the shared one from static/js/app.js — see the note in base.html's
+// script order. Declaring a local `const esc` here was a SyntaxError against
+// that global function binding, and it killed this entire script block, which
+// is what stopped uploads working at all.
 // Material chips. The list comes out of the 3mf, so it's escaped like any other
 // file-supplied string; a multi-filament plate shows every type it uses.
 const matHtml = ms => (ms && ms.length)

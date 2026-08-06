@@ -142,7 +142,9 @@ const CAN_OPERATE = {{ 'true' if request.state.role in ('admin', 'operator') els
 let printers=[], files=[], jobs=[], parts=[];
 const ACTIVE=['starting','printing'];
 const fmtDate=s=>s?new Date(s).toLocaleString():'—';
-const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// esc() comes from static/js/app.js. A local `const esc` collided with that
+// global and threw at script instantiation, taking every handler on this page
+// with it — including "Log past print".
 
 async function loadAll(){
   // A failed refresh used to reject silently, leaving the whole page (and the

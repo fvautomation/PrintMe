@@ -105,7 +105,7 @@ const el=id=>document.getElementById(id);
 const fmtDate=s=>s?new Date(s).toLocaleDateString():'—';
 const fmtG=g=>g>=1000?(g/1000).toFixed(2)+' kg':(+g||0).toFixed(0)+' g';
 const fmtH=h=>(+h||0).toFixed(1)+' h';
-const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// esc() comes from static/js/app.js; a local one is a redeclaration SyntaxError.
 // Local-calendar ISO date — toISOString() would shift to UTC and can land on the
 // previous day, which would quietly report the wrong window.
 const iso=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;

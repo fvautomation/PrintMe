@@ -129,7 +129,7 @@ const el=id=>document.getElementById(id);
 const iso=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 const fmtG=g=>g>=1000?(g/1000).toFixed(2)+' kg':(+g||0).toFixed(0)+' g';
 const fmtH=h=>(+h||0).toFixed(1)+' h';
-const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// esc() comes from static/js/app.js; a local one is a redeclaration SyntaxError.
 // Material comes from the part's files' slice data; "Unmatched prints" has none.
 const matHtml=ms=>(ms&&ms.length)
   ? ms.map(m=>`<span class="mat">${esc(m)}</span>`).join(' ')
