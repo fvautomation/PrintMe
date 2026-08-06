@@ -29,12 +29,21 @@ test:
     # SESSION_HTTPS_ONLY=false: TestClient speaks plain http, and a
     # browser-like cookiejar drops Secure cookies over it. conftest sets this
     # too; passed here as well so a bare `pytest` behaves the same as locally.
+    # The container runs as root, so anything it writes into the mounted
+    # CI_PROJECT_DIR lands root-owned — and the NEXT job's git checkout runs as
+    # gitlab-runner and cannot delete it, failing with "Permission denied" on
+    # every stale .pyc. So the container must not write into the mount at all:
+    #   PYTHONDONTWRITEBYTECODE  -> no __pycache__/*.pyc
+    #   -p no:cacheprovider      -> no .pytest_cache
+    # Running the container as the runner's uid instead would break `pip
+    # install`, which needs to write to the image's site-packages.
     - >
       docker run --rm
       -v "$CI_PROJECT_DIR":/app -w /app
       -e SESSION_HTTPS_ONLY=false
+      -e PYTHONDONTWRITEBYTECODE=1
       python:3.14-slim
-      sh -c "pip install --quiet --no-cache-dir -r requirements.txt && python -m pytest -q"
+      sh -c "pip install --quiet --no-cache-dir -r requirements.txt && python -m pytest -q -p no:cacheprovider"
   rules:
     - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
     - if: $CI_COMMIT_BRANCH == 'main'
