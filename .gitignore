@@ -8,3 +8,15 @@ boot*.err
 app.out
 app.err
 .claude/settings.local.json
+.claude/
+.idea/
+.vscode/
+.mcp.json
+.gitconfig
+.gitmodules
+.ripgreprc
+.bashrc
+.bash_profile
+.profile
+.zshrc
+.zprofile
