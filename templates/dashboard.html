@@ -10,6 +10,10 @@
 <style>
 .alert-banner{margin-top:14px;padding:10px 14px;border-radius:10px;background:rgba(239,68,68,.10);
   border:1px solid var(--danger);color:#fca5a5;font-size:14px;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}
+/* `display:flex` above beats the browser's `[hidden]{display:none}`, so the
+   markup's `hidden` attribute did nothing and the banner sat on the dashboard
+   as an empty red bar whenever there was nothing to report. */
+.alert-banner[hidden]{display:none}
 .alert-banner b{color:#fecaca}
 .alert-banner .who{color:var(--text)}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-top:14px}
