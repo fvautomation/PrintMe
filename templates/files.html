@@ -1,12 +1,13 @@
 {% extends "base.html" %}
 {% block title %}Files — PrintMe{% endblock %}
+{# Ten columns beside a folder tree does not fit a 1200px column (#34). #}
+{% block body_class %}wide{% endblock %}
 {% block content %}
 <div class="page-head">
   <h1>File library</h1>
   <div class="head-actions">
     <button id="parts-btn" class="btn ghost">Manage parts</button>
-    <label class="btn" for="file-input">+ Upload .3mf</label>
-    <input id="file-input" type="file" accept=".3mf" multiple hidden>
+    <button id="upload-btn" class="btn">+ Upload .3mf</button>
   </div>
 </div>
 <div id="upload-status" class="muted" style="min-height:18px"></div>
@@ -38,6 +39,27 @@
     </div>
   </div>
 </div>
+
+<!-- Upload (#36). A freshly sliced object used to be uploaded first and filed
+     afterwards — open Manage parts to rename the guess, then drag it in the
+     tree. Both decisions are made here now. The defaults reproduce exactly what
+     an upload did before, plus the folder you happen to be browsing. -->
+<dialog id="upload-dialog">
+  <form id="upload-form">
+    <h2>Upload .3mf</h2>
+    <label>Files<input id="file-input" type="file" accept=".3mf" multiple required></label>
+    <label>Part<select id="up-part"></select></label>
+    <label id="up-new-wrap">New part name
+      <input id="up-part-name" maxlength="120" placeholder="e.g. Tray clip"></label>
+    <label id="up-folder-wrap">Folder<select id="up-folder"></select></label>
+    <p class="muted up-hint" id="up-hint"></p>
+    <div class="dialog-actions">
+      <button type="button" id="up-cancel" class="btn ghost">Cancel</button>
+      <button class="btn">Upload</button>
+    </div>
+    <div id="up-error" class="alert-error" style="display:none"></div>
+  </form>
+</dialog>
 
 <dialog id="parts-dialog">
   <div class="parts-mgr">
@@ -75,7 +97,15 @@
 .thumb{width:44px;height:44px;border-radius:6px;object-fit:cover;background:var(--panel-2);border:1px solid var(--border)}
 .rowbtns{display:flex;gap:6px;justify-content:flex-end;align-items:center}
 .rowbtns .copies{width:52px}
+/* Widening the page (#34) only pays off if the cells can shrink into it. A
+   <select> is intrinsically as wide as its longest option, so one long part
+   name used to set the width of the whole column; capping it lets the browser
+   ellipsise instead of pushing the table back into a horizontal scroller. */
+.part-sel{width:100%;max-width:240px}
+.rowbtns .send-sel{max-width:150px}
 #parts-dialog{width:460px}
+#upload-dialog{width:460px}
+.up-hint{font-size:12px;line-height:1.5;margin:0}
 
 /* Library layout: folder tree beside the file table */
 .lib-layout{display:grid;grid-template-columns:230px minmax(0,1fr);gap:16px;align-items:start;margin-top:6px}
@@ -108,7 +138,9 @@
 
 /* File name cell + inline rename */
 .fname-row{display:flex;align-items:center;gap:6px}
-.fname{font-weight:600}
+/* `anywhere`: a .gcode.3mf name has no spaces to break at, so without this its
+   min-content width is the whole string and the column can never narrow (#34). */
+.fname{font-weight:600;overflow-wrap:anywhere}
 .ferr{color:#fca5a5;font-size:12px}
 .rename-wrap{display:flex;gap:6px;align-items:center}
 .rename-wrap input{flex:1;min-width:120px}
@@ -491,12 +523,77 @@ function startRename(f, btn) {
 
 function setStatus(t){ document.getElementById('upload-status').textContent = t; }
 
-// Upload
-document.getElementById('file-input').addEventListener('change', async (e) => {
-  const list = [...e.target.files];
+// --- Upload (#36) ----------------------------------------------------------
+// The dialog decides two things the upload used to leave for afterwards: which
+// part the files land on, and which folder a part it creates goes in. Left
+// alone it behaves exactly as before — a part named after each file — except
+// that new parts are filed into whatever folder the tree is browsing, which is
+// almost always where you wanted them.
+const AUTO_PART = '__auto__', NEW_PART = '__new__';
+const ud = document.getElementById('upload-dialog');
+const uEl = id => document.getElementById(id);
+
+document.getElementById('upload-btn').onclick = () => {
+  uEl('up-part').innerHTML = `<option value="${AUTO_PART}">— from each file name —</option>`
+    + parts.slice().sort((a,b) => a.name.localeCompare(b.name)).map(p =>
+        `<option value="${p.id}">${esc(p.name)}${p.number?' ('+esc(p.number)+')':''}</option>`).join('')
+    + `<option value="${NEW_PART}">+ New part…</option>`;
+  // 'All files' / 'Unfiled' both mean "no folder"; anything else is the folder
+  // you're looking at, which is where a part you're uploading usually belongs.
+  uEl('up-folder').innerHTML = folderOptions(
+    (selected === 'all' || selected === 'unfiled') ? null : selected);
+  uEl('file-input').value = '';
+  uEl('up-part-name').value = '';
+  uEl('up-error').style.display = 'none';
+  upSync();
+  ud.showModal();
+};
+uEl('up-cancel').onclick = () => ud.close();
+uEl('up-part').onchange = upSync;
+uEl('up-folder').onchange = upSync;
+
+function upSync() {
+  const v = uEl('up-part').value, isNew = v === NEW_PART, isAuto = v === AUTO_PART;
+  uEl('up-new-wrap').style.display = isNew ? '' : 'none';
+  uEl('up-part-name').required = isNew;
+  // An existing part is filed already. Moving it because you happened to be
+  // browsing another folder would quietly reorganize the library, so the folder
+  // question isn't even asked — the tree is where a part gets moved.
+  uEl('up-folder-wrap').style.display = (isAuto || isNew) ? '' : 'none';
+  const fid = uEl('up-folder').value;
+  const where = fid ? `“${folderPath(+fid)}”` : 'no folder';
+  uEl('up-hint').textContent = isAuto
+    ? `Each file is filed under a part named after it — “clip_v2.gcode.3mf” becomes “clip”. Parts this creates go in ${where}; one that already exists keeps its own folder.`
+    : isNew
+      ? `Every file in this upload goes on this part, created in ${where}.`
+      : 'Every file in this upload goes on this part. It keeps the folder it is already in.';
+}
+
+function upShowError(msg) {
+  const e = uEl('up-error'); e.textContent = msg; e.style.display = 'block';
+}
+
+uEl('upload-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const list = [...uEl('file-input').files];
+  if (!list.length) { upShowError('Pick at least one .3mf file.'); return; }
+  const v = uEl('up-part').value, isNew = v === NEW_PART, isAuto = v === AUTO_PART;
+  const newName = uEl('up-part-name').value.trim();
+  if (isNew && !newName) { upShowError('Give the new part a name.'); return; }
+  const folder = (isAuto || isNew) ? uEl('up-folder').value : '';
+  // Closed before the transfers start: progress and per-file errors go to the
+  // status line under the header, which is where a multi-file upload reports.
+  ud.close();
   for (const file of list) {
     setStatus(`Uploading ${file.name}…`);
     const fd = new FormData(); fd.append('file', file);
+    // Only fields with a value: an empty one would be a blank string server-side.
+    // The named part is sent with *every* file — the first upload creates it and
+    // the rest match it by name, so a multi-file upload can't fan out into one
+    // part per file.
+    if (!isAuto && !isNew) fd.append('part_id', v);
+    if (isNew) fd.append('part_name', newName);
+    if (folder) fd.append('folder_id', folder);
     try {
       const res = await fetch('/api/files/upload', {method:'POST', body:fd});
       if (!res.ok) {
@@ -523,7 +620,7 @@ document.getElementById('file-input').addEventListener('change', async (e) => {
                           stack: err.stack });
     }
   }
-  e.target.value = '';
+  uEl('file-input').value = '';
   loadAll();
 });
 

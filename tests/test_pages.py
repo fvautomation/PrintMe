@@ -129,6 +129,29 @@ def test_the_global_helper_guard_is_not_vacuous():
         "the collision guard is comparing against nothing")
 
 
+# Pages whose point is a wide interactive table rather than prose (#34).
+WIDE_PAGES = ("files.html", "jobs.html")
+
+
+def test_the_wide_body_class_is_wired_end_to_end():
+    """#34: 1200px is a good reading column and much too narrow for the file
+    library — ten columns beside a folder tree, forced into a horizontal
+    scroller with a foot of empty desktop either side. A page opts out with
+    {% block body_class %}wide{% endblock %}, which needs three things to agree:
+    the block on <body>, the rule in the stylesheet, and the pages setting it.
+    Lose any one and the scrollbar comes back silently.
+    """
+    base = (TEMPLATES / "base.html").read_text(encoding="utf-8")
+    assert re.search(r'<body class="\{%\s*block body_class\s*%\}', base), \
+        "base.html has no body_class block — no page can opt out of the column"
+    css = (TEMPLATES.parent / "static" / "css" / "app.css").read_text(encoding="utf-8")
+    assert "body.wide .content" in css, "app.css does not define what `wide` means"
+    for name in WIDE_PAGES:
+        page = (TEMPLATES / name).read_text(encoding="utf-8")
+        assert "{% block body_class %}wide{% endblock %}" in page, \
+            f"{name} is a wide interactive table still sitting in the 1200px column"
+
+
 def test_nav_marks_the_current_page():
     base = (TEMPLATES / "base.html").read_text(encoding="utf-8")
     assert "aria-current" in base and "active" in base

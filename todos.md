@@ -1,4 +1,4 @@
-<!-- next: 34 -->
+<!-- next: 37 -->
 <!-- Intake only. New item = use the number above, then bump it. Planning/triage lives in todos_log.md. -->
 <!-- remove from todos once triaged -->
 
@@ -14,3 +14,12 @@
       clock — log timestamps, scheduled tasks, TLS validity windows — is still
       affected, and stats._duration_s can still record a skewed print duration
       because it differences two stored wall-clock timestamps.
+- [ ] #37 553 on transfer — APP FIXED, PRINTER STILL NEEDS A CARD.
+      Diagnosed 2026-08-07 by a read-only FTPS probe of Steve (H2S, 10.0.3.90):
+      login/TLS/data channel all fine, but the FTP root lists as a link-count-2
+      directory holding only `.` and `..` — no cache/model/timelapse, the folders
+      the firmware keeps on a mounted card. Transfers to that printer worked for
+      weeks before, so the microSD card has been removed or has failed.
+      The app no longer just echoes `553 Could not create file.` — it probes the
+      root and names the cause. STILL OUTSTANDING, outside this repo: put a
+      working microSD card in Steve. Nothing will transfer or print until then.

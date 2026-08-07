@@ -163,6 +163,11 @@ settings matter for that:
    Change the *Part* column on any file if a guess was wrong. **Folders** group
    parts however you like — drag a part onto a folder, or use the folder select in
    *Manage parts*. Folders are organisation only; no total reads them.
+   The upload dialog can settle both up front: name the part there (or pick one
+   from the list) and choose the folder, which defaults to whichever folder the
+   tree is browsing. Leave it alone and you get the old behaviour — a part named
+   after each file. A part that already exists keeps the folder it's in; the tree
+   is where a part gets moved.
 3. **Jobs** — add a file to a printer's queue, reorder freely, and **explicitly
    Start** (nothing auto-starts). On `FINISH` the job is logged success and the
    plate's object count is credited to the part; on `FAILED` the error is logged.
@@ -174,6 +179,13 @@ settings matter for that:
    protocol never reports grams consumed, so for prints that match nothing you
    can click the filament figure and type it in. Turn the whole thing off with
    `TRACK_EXTERNAL_PRINTS=false`.
+   A print that matched nothing also has **no part**, so it shows as machine
+   hours and no production. Click its **Part / File** cell to say what it made:
+   pick a part (or create one from the same dialog) and the number of objects
+   that came off the plate. If the same print has been running unfiled for
+   weeks, one tick of *also file the other N* classifies the lot in one go.
+   Picking *— no part —* un-files it again, which also puts its count back to
+   zero — a part and what it produced always move together.
    **Log past print** back-fills history that predates PrintMe (or ran on a
    machine it wasn't watching): pick the date, printer, part and quantity, and
    the material, filament and print time are estimated from the part's newest

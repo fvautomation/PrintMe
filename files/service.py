@@ -230,23 +230,76 @@ def part_name_from_filename(name: str) -> str:
     return " ".join(tokens) or "untitled"
 
 
-def part_for_upload(db: Session, original_filename: str) -> Part:
+class UploadTargetError(Exception):
+    """Raised when an upload names a part or folder that doesn't exist (#36)."""
+
+
+def part_for_upload(db: Session, original_filename: str,
+                    folder_id: int | None = None) -> Part:
     """The Part an upload belongs to, created on first sight of that name.
 
     Uploads are the only way files enter the library, so deriving the part here
     means the produced-totals wiring is correct by default instead of depending on
     someone remembering to set the Part column. A wrong guess costs one dropdown
     change; a forgotten assignment silently loses the part from every report.
-    New parts are unfiled — folders are placed by hand.
+
+    `folder_id` files a part this call *creates*; a part that already exists keeps
+    the folder it is already in (#36).
     """
     name = part_name_from_filename(original_filename)
     part = get_part_by_name(db, name)
     if part:
         return part
-    part = Part(name=name)
+    part = Part(name=name, folder_id=folder_id)
     db.add(part)
     db.flush()          # committed with the PrintFile by the caller
-    logger.info("auto-created part %r from upload %r", name, original_filename)
+    logger.info("auto-created part %r from upload %r (folder %s)",
+                name, original_filename, folder_id)
+    return part
+
+
+def resolve_upload_part(db: Session, original_filename: str,
+                        part_id: int | None = None,
+                        part_name: str | None = None,
+                        folder_id: int | None = None) -> Part:
+    """The Part an upload lands on, honouring what the uploader asked for (#36).
+
+    Three ways in, most explicit first:
+
+      * `part_id` — an existing part picked from the list. Its folder is left
+        alone: it is filed already, and moving it because someone uploaded a
+        revision while browsing a different folder would quietly reorganize the
+        library. Dragging it in the tree is how a part gets moved.
+      * `part_name` — name the part at upload time, which is the whole point of
+        this: a freshly sliced object had to be uploaded first and filed
+        afterwards. Matched case-insensitively before creating anything, so
+        naming one that already exists picks it up rather than splitting its
+        produced total across two spellings.
+      * neither — derive it from the file name, the behaviour every upload had
+        before the dialog existed.
+
+    `folder_id` applies to a part this call creates, and only then.
+    """
+    if folder_id is not None and not get_folder(db, folder_id):
+        raise UploadTargetError("Folder not found")
+    if part_id is not None:
+        part = get_part(db, part_id)
+        if not part:
+            raise UploadTargetError("Part not found")
+        return part
+    name = (part_name or "").strip()
+    if not name:
+        return part_for_upload(db, original_filename, folder_id)
+    if len(name) > 120:
+        raise UploadTargetError("Part name is too long (120 characters max)")
+    existing = get_part_by_name(db, name)
+    if existing:
+        return existing
+    part = Part(name=name, folder_id=folder_id)
+    db.add(part)
+    db.flush()          # committed with the PrintFile by the caller
+    logger.info("created part %r from upload %r (folder %s)",
+                name, original_filename, folder_id)
     return part
 
 
@@ -258,25 +311,48 @@ def _plate_object_count(plates: list[dict], plate_index: int) -> int:
 
 
 def save_upload(db: Session, original_filename: str, data: bytes,
-                auto_part: bool = True) -> PrintFile:
+                auto_part: bool = True, part_id: int | None = None,
+                part_name: str | None = None,
+                folder_id: int | None = None) -> PrintFile:
     """Persist an uploaded .gcode.3mf, parse + verify it, store metadata.
 
     The file is grouped onto a Part derived from its name (see `part_for_upload`)
     unless `auto_part` is off. That happens even for a file that fails
     verification: a bad slice is normally re-exported under the same name, so it
     lands on the same part instead of leaving a stray one behind.
+
+    `part_id` / `part_name` / `folder_id` are what the upload dialog sends (#36)
+    — see `resolve_upload_part` for how they combine. Anything the upload creates
+    is committed together with the PrintFile, so a rejected upload never leaves a
+    stray part behind.
     """
     settings.uploads_dir.mkdir(parents=True, exist_ok=True)
     # The client-supplied filename becomes the printer's remote name, so it goes
     # through the same sanitizer as a rename rather than being trusted as-is.
     original_filename = normalize_filename(original_filename)
     sha = hashlib.sha256(data).hexdigest()
+    named = part_id is not None or bool((part_name or "").strip())
 
     # Dedupe: identical bytes already uploaded -> return the existing record.
     existing = db.scalar(select(PrintFile).where(PrintFile.sha256 == sha))
     if existing:
-        logger.info("upload dedupe: %s matches file %s", original_filename, existing.id)
+        # …but an explicitly named part still applies. Re-uploading the same
+        # bytes *and* naming a part is how someone corrects where a file is
+        # filed, and silently keeping the old one would look like the dialog
+        # did nothing. A derived name never overrides — that's just the default.
+        if named:
+            existing.part = resolve_upload_part(db, original_filename, part_id,
+                                                part_name, folder_id)
+            db.commit()
+            db.refresh(existing)
+        logger.info("upload dedupe: %s matches file %s%s", original_filename,
+                    existing.id, " (re-filed)" if named else "")
         return existing
+
+    # Resolved before anything is written, so a bad part/folder is a 400 rather
+    # than an orphaned file on disk.
+    part = (resolve_upload_part(db, original_filename, part_id, part_name, folder_id)
+            if (auto_part or named) else None)
 
     stored_name = f"{uuid.uuid4().hex}.gcode.3mf"
     dest = settings.uploads_dir / stored_name
@@ -288,8 +364,8 @@ def save_upload(db: Session, original_filename: str, data: bytes,
         sha256=sha,
         size_bytes=len(data),
     )
-    if auto_part:
-        pf.part = part_for_upload(db, original_filename)
+    if part is not None:
+        pf.part = part
 
     info = parse_3mf(data)
     if not info.ok:
