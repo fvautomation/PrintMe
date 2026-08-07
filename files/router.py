@@ -3,7 +3,15 @@ from __future__ import annotations
 import io
 import zipfile
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    UploadFile,
+)
 from fastapi.responses import HTMLResponse, Response
 from sqlalchemy.orm import Session
 
@@ -47,12 +55,34 @@ def api_list_files(db: Session = Depends(get_db)):
     return service.list_files(db)
 
 
+def _form_int(value: str | None, label: str) -> int | None:
+    """A form field left blank arrives as "" in multipart data, which an
+    `int | None` parameter rejects with a 422 that explains nothing. Empty means
+    "not given" — that's the default for every optional field on the upload
+    dialog (#36)."""
+    if value is None or not value.strip():
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        raise HTTPException(400, f"{label} must be a number")
+
+
 @router.post("/api/files/upload", response_model=FileRead, status_code=201,
              dependencies=[Depends(require_operator)])
-async def api_upload(file: UploadFile = File(...), db: Session = Depends(get_db)):
+async def api_upload(file: UploadFile = File(...),
+                     # Optional: where this upload should land (#36). All three
+                     # omitted = the historical behaviour, a part derived from
+                     # the file name and left unfiled.
+                     part_id: str | None = Form(None),
+                     part_name: str | None = Form(None),
+                     folder_id: str | None = Form(None),
+                     db: Session = Depends(get_db)):
     name = file.filename or "upload.gcode.3mf"
     if not name.lower().endswith(".3mf"):
         raise HTTPException(400, "Only .gcode.3mf files are accepted")
+    part_ref = _form_int(part_id, "part_id")
+    folder_ref = _form_int(folder_id, "folder_id")
 
     max_bytes = settings.max_upload_mb * 1024 * 1024
     chunks: list[bytes] = []
@@ -68,8 +98,11 @@ async def api_upload(file: UploadFile = File(...), db: Session = Depends(get_db)
         chunks.append(chunk)
     data = b"".join(chunks)
 
-    pf = service.save_upload(db, name, data)
-    return pf
+    try:
+        return service.save_upload(db, name, data, part_id=part_ref,
+                                   part_name=part_name, folder_id=folder_ref)
+    except service.UploadTargetError as exc:
+        raise HTTPException(400, str(exc))
 
 
 @router.get("/api/files/{file_id}", dependencies=[Depends(require_operator)])

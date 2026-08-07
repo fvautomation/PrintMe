@@ -10,7 +10,10 @@ Externally-started prints (#22) are ordinary job rows with `source='external'`,
 so they fall into these aggregates automatically. One asymmetry is deliberate:
 an external print that matched no library file is stored with `quantity=0` and
 `part_id=NULL`, so it contributes machine time (and any hand-entered filament)
-without inflating parts-produced with prints of unknown objects. Past prints
+without inflating parts-produced with prints of unknown objects. That pairing is
+also what the log book edits (#35): filing such a print against a part sets both,
+and un-filing it clears both, so the objects never survive as an anonymous number
+in the fleet total. Past prints
 entered by hand (#31, `source='manual'`) are the same kind of row again — they
 always carry a part, a printer and a duration, so they land in every aggregate
 here with no special-casing.

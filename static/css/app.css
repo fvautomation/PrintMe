@@ -46,6 +46,13 @@ a { color: inherit; text-decoration: none; }
 .nav-burger:hover { background: var(--panel-2); }
 
 .content { max-width: 1200px; margin: 0 auto; padding: 24px 20px; }
+/* 1200px is a comfortable column for reading, and far too narrow for a page
+   whose point is a ten-column interactive table: the file library and the log
+   book both ended up scrolling sideways inside .tbl-wrap with a foot of empty
+   desktop either side (#34). Those pages set {% block body_class %}wide{% endblock %}.
+   Still capped, not 100%: a table stretched across a 34" monitor is its own
+   kind of unreadable. */
+body.wide .content, body.wide .app-footer { max-width: 1700px; }
 h1 { font-size: 22px; margin: 0 0 4px; }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 

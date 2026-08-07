@@ -29,6 +29,7 @@ from jobs.models import (
     SOURCE_MANUAL,
     STARTING,
     SUCCESS,
+    TERMINAL_STATES,
     Job,
 )
 from jobs.schemas import JobCreate
@@ -537,14 +538,29 @@ def record_external_start(db: Session, printer_id: int, status) -> Job:
 
 def update_log(db: Session, job: Job, filament_g: float | None = None,
                note: str | None = None, clear_filament: bool = False,
-               material: str | None = None) -> Job:
-    """Edit the log-book fields of a job (#22).
+               material: str | None = None, part_id: int | None = None,
+               part_name: str | None = None, clear_part: bool = False,
+               quantity: int | None = None) -> Job:
+    """Edit the log-book fields of a job (#22, #35).
 
     Filament is the reason this exists: Bambu's LAN protocol never reports
     grams consumed, so an external print that matched no library file has no
     weight until someone types it in. `clear_filament` reverts to deriving the
     weight from the linked file. `material` is the same idea for the filament
     *type* on a hand-logged print (#31); "" clears it back to the part's files.
+
+    Part and quantity (#35) are the same idea applied to *what was made*. An
+    adopted external print that matched nothing is stored `part_id=NULL,
+    quantity=0` on purpose — better no production than production of unknown
+    objects — but the person who ran it does know what it was, and this is where
+    they say so. They move together deliberately: a part with quantity 0 is
+    classified and still counts nothing, which is the surprise this is meant to
+    avoid, so filing a successful print bumps a zero quantity to 1 and un-filing
+    one puts the quantity back to 0.
+
+    Only a finished print can be re-filed. A queued job takes its part from the
+    file it will print, and start_job would be the thing overwriting any edit
+    made here.
     """
     if clear_filament:
         job.filament_g = None
@@ -556,6 +572,27 @@ def update_log(db: Session, job: Job, filament_g: float | None = None,
         job.note = note.strip() or None
     if material is not None:
         job.material = material.strip()[:40] or None
+
+    refiling = clear_part or part_id is not None or (part_name or "").strip()
+    if (refiling or quantity is not None) and job.status not in TERMINAL_STATES:
+        raise JobError("Only a finished print can be filed against a part")
+    if quantity is not None:
+        if quantity < 0 or quantity > MAX_MANUAL_QUANTITY:
+            raise JobError(f"Quantity must be between 0 and {MAX_MANUAL_QUANTITY}")
+        # A failed or cancelled print produced nothing, whatever was typed.
+        job.quantity = quantity if job.status == SUCCESS else 0
+    if refiling:
+        if clear_part:
+            job.part_id = None
+            # Back to the pairing the adopter uses for a print it couldn't match
+            # (#22): no part *and* no production, so the objects don't survive as
+            # an anonymous number in the fleet total.
+            job.quantity = 0
+        else:
+            job.part_id = resolve_part(db, part_id, part_name).id
+            if job.status == SUCCESS and not job.quantity:
+                job.quantity = 1
+
     db.commit()
     db.refresh(job)
     return job

@@ -65,13 +65,55 @@ def _check_remote_name(remote_name: str) -> None:
         raise ValueError(f"unsafe FTP remote name: {remote_name!r}")
 
 
+class FtpStorageError(Exception):
+    """The printer refused to create the file, with the reason worked out (#37)."""
+
+
+# Folders the firmware keeps on a mounted card. A root holding none of them and
+# no files is the bare mount point — nothing is mounted on it.
+_FIRMWARE_DIRS = ("cache", "model", "timelapse", "logger", "image")
+
+
+def _storage_hint(ftp: BambuFTP) -> str:
+    """Why a STOR was refused, worked out from the root listing (#37).
+
+    `553 Could not create file` is vsftpd reporting that open() failed, and it
+    says nothing about which of the handful of causes it was. Whoever is standing
+    at the printer needs the cause, so this reads the root back — a listing is
+    the one piece of evidence that separates "no card" from "card full".
+
+    Observed on an H2S: root listed as a link-count-2 directory containing only
+    `.` and `..`, no `cache`/`model`/`timelapse`, and every write 553ing. The card
+    had been pulled; transfers to the same printer had worked for weeks before.
+    """
+    try:
+        entries = [e.rsplit("/", 1)[-1] for e in ftp.nlst()]
+    except Exception:  # noqa: BLE001 — a diagnosis must never mask the real error
+        return ("Usual causes: no microSD card in the printer, a full card, or a "
+                "write-protected one.")
+    visible = [e for e in entries if e not in (".", "..")]
+    if not visible:
+        return ("The printer's storage reads as empty: none of the folders the "
+                f"firmware keeps on a card ({', '.join(_FIRMWARE_DIRS[:3])}) are "
+                "there, which is what a missing or unmounted microSD card looks "
+                "like. Reseat the card, or insert one, and try again.")
+    return (f"The printer's storage holds {len(visible)} item(s) but would not "
+            "accept another — most likely full, or the card is write-protected.")
+
+
 def upload(ip: str, access_code: str, local_path: str, remote_name: str) -> None:
     """Upload local_path to the SD card root as remote_name."""
     _check_remote_name(remote_name)
     ftp = _connect(ip, access_code)
     try:
-        with open(local_path, "rb") as fh:
-            ftp.storbinary(f"STOR {remote_name}", fh)
+        try:
+            with open(local_path, "rb") as fh:
+                ftp.storbinary(f"STOR {remote_name}", fh)
+        except ftplib.error_perm as exc:
+            # A 5xx here is the printer *answering*, not the link breaking, so the
+            # control connection is still good enough to ask it what's wrong.
+            logger.warning("upload of %r to %s refused: %s", remote_name, ip, exc)
+            raise FtpStorageError(f"{exc} {_storage_hint(ftp)}") from exc
         logger.info("uploaded %s -> %s:%s", remote_name, ip, remote_name)
     finally:
         try:

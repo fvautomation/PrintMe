@@ -53,6 +53,19 @@ decision" as a one-liner.
   clock itself still needs repairing, which is outside this repo. Full detail in
   `todos.md`.
 
+- **#37 — Steve (H2S) has no usable storage.** Not a code bug: the printer's FTP
+  root is an empty mount point, so every `STOR` 553s and no print can start. The
+  app now diagnoses it instead of echoing the raw FTP code. **Blocked on the
+  hardware, not on code** — insert/reseat a working microSD card, then confirm
+  with a transfer. Full detail in `todos.md`.
+  While in there, two things worth a look that this turned up:
+  1. The live DB is at alembic `f4c6da2b8e91` and its `jobs` table has no
+     `source` column, so the container has not run current code since well before
+     #22 shipped. `.\scripts\deploy.ps1` (not `promote.py`) is what updates it.
+  2. Job 8 has been `printing` since 2026-08-06 14:53 with no `ended_at`. Once the
+     app is on current code the monitor should close it out; if it doesn't, that
+     is its own bug.
+
 ---
 
 ## Numbering note (merge, 2026-08-06)
@@ -106,6 +119,9 @@ actually hurting.
 - **Folders are not backfilled and not inferred from an upload path.** Existing files
   already assigned to a part were left alone, and the tree starts empty by choice;
   folder-drop upload (directory structure → folders) was considered and skipped.
+  The upload dialog (#36) files a whole upload into one chosen folder, which is the
+  cheap 90% of this; mirroring an on-disk tree would still need a
+  folder-per-path-segment create rule and a preview.
 - **No app-side alert acknowledgement / mute** (#30). "Clear alerts" sends the printer's
   own `clean_print_error` and re-reads state; nothing is stored on our side, so an HMS
   alert whose condition is still live reappears on the next report. A dismiss-forever
@@ -124,3 +140,19 @@ actually hurting.
 - **`files.html` still uses the stacked-card table treatment rather than a bespoke
   card layout** (#9/#27). The responsive work is done and usable; a purpose-built card
   for the interactive row would be nicer, not necessary.
+- **The wide pages are capped at 1700px, not full-bleed** (#34). Files and Jobs opt
+  out of the 1200px reading column with `body.wide`; letting them run to 100% would
+  stretch a ten-column table across a 34" monitor, which is its own kind of
+  unreadable. The other pages stay in the narrow column on purpose.
+- **Only a *finished* print can be filed against a part** (#35). A queued job takes
+  its part from the file it will print and `start_job` would overwrite any edit, so
+  the log book's part picker is offered on terminal rows only.
+- **An upload never moves a part that already exists** (#36). The upload dialog's
+  folder applies to a part the upload *creates*; picking or matching an existing
+  part leaves it where it is, because re-filing it just because the uploader was
+  browsing another folder would reorganize the tree behind their back. The tree
+  drag and the parts dialog are how a part gets moved.
+- **Filing "the other N the same way" is a client-side loop, not a bulk endpoint**
+  (#35). It PATCHes each job in turn and reports how far it got; the matching rule
+  (same printer-reported name, still unfiled) is a UI convenience, and putting it in
+  the API would make it a contract. Revisit if hundreds of rows ever need it.

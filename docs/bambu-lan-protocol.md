@@ -116,7 +116,18 @@ Module `0500` = print/file/storage (never hardware). `0x05008002` = bad file pat
 ## File upload (FTPS)
 
 - Implicit TLS, port `990`, user `bblp`, pass = access code, self-signed (no verify).
-- FTP root = SD card. Upload sliced files to root (verify subdir per model — may be `/` or `model/`).
+- Server is **vsFTPd 3.0.5** (`SYST` → `UNIX Type: L8`). `FEAT`: EPRT, EPSV, MDTM,
+  PASV, PBSZ, PROT, REST STREAM, SIZE, TVFS, UTF8 — no MLSD, so listings are `LIST`.
+- FTP root = the SD card, and the **root is the right place** to upload sliced files
+  (H2S-verified 2026-08-07 — there is no `model/` on this firmware). The firmware
+  keeps `cache/`, `model/`, `timelapse/`, `logger/`, `image/` on a mounted card.
+- **`553 Could not create file` on STOR means storage, not protocol** (#37). vsftpd
+  answers 553 whenever `open()` fails, so it covers a missing card, a full card and
+  a read-only one alike. Tell them apart by listing the root: `LIST -a` returning
+  only `.` and `..`, with none of the firmware folders present, is the bare mount
+  point — no card is mounted. That was the real cause on the H2S; the same printer
+  had accepted transfers for weeks beforehand. `printers.ftp_client._storage_hint`
+  does exactly this probe and turns it into the message the user gets.
 - Format: **`.gcode.3mf`** — Bambu Studio "Export plate sliced file". Gcode embedded
   per plate at `Metadata/plate_N.gcode`; also carries AMS mapping + plate settings.
 

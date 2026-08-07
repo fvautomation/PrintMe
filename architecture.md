@@ -271,6 +271,17 @@ totals correct by default instead of correct-if-someone-remembers the *Part*
 dropdown. A wrong guess costs one dropdown change; a forgotten assignment
 silently drops the part out of every report.
 
+**The uploader can override the guess up front** (#36). `POST /api/files/upload`
+takes optional `part_id` / `part_name` / `folder_id` form fields, resolved by
+`resolve_upload_part` before a byte is written, so a bad target is a 400 rather
+than an orphaned file. `part_id` picks an existing part, `part_name` names one
+(matched case-insensitively first, created if new), and neither falls back to the
+derived name. `folder_id` files a part the upload *creates* — a part that already
+exists keeps its own folder, because moving it just because the uploader was
+browsing elsewhere would reorganize the tree behind their back. Every optional
+field arrives from multipart as a string, so `_form_int` treats a blank one as
+absent; a select left on its default would otherwise 422 the whole upload.
+
 The name rule (`part_name_from_filename`) strips only what identifies a
 *revision*, so revisions collapse onto one part and genuinely different objects
 stay apart:
@@ -303,8 +314,8 @@ stay apart:
 **Folders group parts, not files** (`part_folders`, self-FK `parent_id`). A part
 lives in at most one folder and its revisions are shown under it, so there is one
 tree rather than two that could disagree about where a revision belongs. Folders
-are organisation only — no total, report or queue reads them, and auto-created
-parts are unfiled until someone files them.
+are organisation only — no total, report or queue reads them. Auto-created parts
+are unfiled unless the upload named a folder (#36).
 
 - Deleting a folder never deletes contents: its parts become unfiled and its
   sub-folders move up to *its* parent, so removing one level of a deep tree
@@ -388,7 +399,16 @@ Three things make adoption safe:
    because the printer truncates). A match inherits the file's part, quantity,
    filament weight and time estimate; no match logs the print with
    `quantity=0` and `part_id=NULL`, so it counts machine time but never inflates
-   parts-produced with unknown objects.
+   parts-produced with unknown objects. That guess is only ever the *starting*
+   state: `PATCH /api/jobs/{id}` files a finished print against a part after the
+   fact (#35, `part_id` / `part_name` / `clear_part` / `quantity`), which is how
+   an unmatched print stops being anonymous machine time. The two fields move
+   together on purpose — filing a successful print bumps a zero quantity to 1,
+   and un-filing one zeroes it — because a part with no count is classified and
+   still counts nothing, while a count with no part is production that appears
+   in the fleet total and in no part row. Only terminal jobs may be re-filed: a
+   queued job takes its part from the file it will print, and `start_job` would
+   overwrite the edit.
 3. **Honest timings.** A print adopted part-way through would otherwise be
    logged as lasting only as long as we watched it. `estimate_started_at()`
    back-dates `started_at` from percent-complete and minutes-remaining

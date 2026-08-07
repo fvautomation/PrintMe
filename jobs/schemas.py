@@ -108,3 +108,15 @@ class JobLogUpdate(BaseModel):
     clear_filament: bool = False
     # Filament type for a hand-logged print (#31); "" clears it.
     material: str | None = None
+    # Which part this finished print made (#35). A print adopted from telemetry
+    # that matched no library file arrives with no part at all, so it shows up
+    # as machine time and nothing else; this is how it gets classified after the
+    # fact. Exactly as on the back-fill form, a `part_name` with no match creates
+    # the part, and `clear_part` un-files it again.
+    part_id: int | None = None
+    part_name: str | None = None
+    clear_part: bool = False
+    # Objects the print produced, credited to the part on success. Sent with the
+    # part because filing a print that still says "0 objects" would classify it
+    # without making it count for anything.
+    quantity: int | None = None

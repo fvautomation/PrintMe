@@ -9,7 +9,8 @@
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/css/app.css">
 </head>
-<body>
+{# `wide` opts a page out of the 1200px reading column — see app.css (#34). #}
+<body class="{% block body_class %}{% endblock %}">
   {% if request.state.user_id %}
   {# Nav is a list, not a wall of hand-written anchors: the active-page rule and
      the role gate then only exist in one place (#27). Tiers mirror
