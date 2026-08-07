@@ -65,6 +65,18 @@ class Part(Base):
     folder: Mapped["PartFolder | None"] = relationship(back_populates="parts")
 
     @property
+    def printable(self) -> bool:
+        """True when a verified revision exists, i.e. this part can be queued now.
+
+        The request form sorts on it (templates/requests.html): "we've printed
+        this before, pick it and staff click approve" is a different offer from
+        "this part exists but nobody has sliced it yet", and a requester can't
+        see the file library to tell them apart. Lazy-loads `files` — see
+        `materials`.
+        """
+        return any(pf.verified for pf in self.files)
+
+    @property
     def materials(self) -> list[str]:
         """What this part is printed in, derived from its files' slice data.
 

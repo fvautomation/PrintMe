@@ -230,6 +230,8 @@ function renderDiag(d){
     <span class="muted mono">${esc(st.storage_dir)}</span>`));
   rows.push(check('Uploads', `${badge(st.uploads_writable, 'writable', 'NOT WRITABLE')}
     <span class="muted mono">${esc(st.uploads_dir)}</span>`));
+  rows.push(check('Request uploads', `${badge(st.request_uploads_writable, 'writable', 'NOT WRITABLE')}
+    <span class="muted mono">${esc(st.request_uploads_dir)}</span>`));
   rows.push(check('Database', `<span class="mono">${esc(bytes(st.db_size_bytes))}</span>
     <span class="muted">${esc(bytes(st.free_bytes))} free on the volume</span>`));
 

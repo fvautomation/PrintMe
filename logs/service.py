@@ -306,6 +306,11 @@ def diagnostics(db: Session) -> dict:
             "storage_writable": _writable(storage),
             "uploads_dir": str(settings.uploads_dir),
             "uploads_writable": _writable(settings.uploads_dir),
+            # Separate tree, separate failure: a read-only request_uploads/ only
+            # breaks the request inbox, and would otherwise look like "uploads
+            # are fine" while every attachment upload 500s.
+            "request_uploads_dir": str(settings.request_uploads_dir),
+            "request_uploads_writable": _writable(settings.request_uploads_dir),
             "db_path": str(settings.db_path),
             "db_size_bytes": db_size,
             "free_bytes": free_bytes,

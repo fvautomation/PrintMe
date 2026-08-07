@@ -47,6 +47,9 @@ class PartRead(BaseModel):
     # Derived from the part's files' slice data, not stored. Empty until a
     # verified file is assigned to the part.
     materials: list[str] = []
+    # True when a verified revision exists, so this part can be queued as-is.
+    # The request form leads with these (templates/requests.html).
+    printable: bool = False
 
 
 class FileRead(BaseModel):

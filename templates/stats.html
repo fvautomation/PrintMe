@@ -78,11 +78,19 @@ adds up to that printer's figures above.</p>
 .presets .btn.on{border-color:var(--accent);color:var(--accent)}
 .note{font-size:12px}
 .page-head label.note{flex-direction:row;align-items:center;gap:6px;display:flex}
-/* Per-printer tiles: the headline pair (hours + parts) for each machine. */
-.ptiles .tile .n{font-weight:600;margin-bottom:6px}
-.ptiles .tile .pair{display:flex;gap:14px}
-.ptiles .tile .pair div{min-width:0}
-.ptiles .tile .pv{font-size:20px;font-weight:700}
+/* Per-printer tiles: the headline pair (hours + parts) for each machine. These
+   carry two figures side by side, so they need a wider minimum track than the
+   single-figure summary tiles above — at app.css's 150px the pair was squeezed
+   until "Print time" wrapped and the hours ran past the tile edge (#40). */
+.ptiles{grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}
+.ptiles .tile .n{font-weight:600;margin-bottom:6px;overflow-wrap:anywhere}
+.ptiles .tile .pair{display:flex;gap:16px;flex-wrap:wrap}
+/* Each figure keeps its own width instead of being shrunk into a wrap; if a
+   long name or a five-digit hour count leaves no room, the second figure drops
+   to its own row whole rather than both breaking mid-label. */
+.ptiles .tile .pair>div{flex:0 1 auto;min-width:max-content}
+.ptiles .tile .pv{font-size:20px;font-weight:700;white-space:nowrap}
+.ptiles .tile .l{white-space:nowrap}
 .ptiles .tile .off{color:var(--muted);font-weight:400;font-size:12px}
 /* The matrix is one column per printer, so it scrolls inside .tbl-wrap rather
    than stacking into cards — a matrix as cards stops being a matrix. */

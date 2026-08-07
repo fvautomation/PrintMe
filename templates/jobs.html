@@ -15,7 +15,7 @@
 <div id="load-error" class="alert-error" style="display:none"></div>
 
 <section id="backlog-section" style="display:none">
-  <h2 style="margin-top:6px">General queue <span class="muted" style="font-size:13px">— unassigned, pull onto a printer</span></h2>
+  <h2 style="margin-top:6px">General queue <span class="muted" style="font-size:13px">— unassigned: pull it onto a printer, or send it back here from one</span></h2>
   <div id="backlog" class="pq"></div>
 </section>
 
@@ -57,7 +57,7 @@
     <div class="two">
       <label>Plate<input name="plate" id="in-plate" type="number" min="1" value="1"></label>
       <label>Qty / plate<input name="quantity" id="in-qty" type="number" min="1" value="1"></label>
-      <label>Copies<input name="copies" id="in-copies" type="number" min="1" max="99" value="1"></label>
+      <label>Copies<input name="copies" id="in-copies" type="number" min="1" max="500" value="1"></label>
     </div>
     <label class="chk"><input name="use_ams" id="in-ams" type="checkbox" checked> Use AMS</label>
     <div class="dialog-actions">
@@ -177,6 +177,9 @@
 .qrow{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border)}
 .qrow .idx{color:var(--muted);width:22px}
 .qrow .lbl{flex:1}
+/* "Move to…" is a jump between queues, not the row's main verb — it stays
+   narrow so Start keeps its weight (#43). */
+.qrow .move-sel{max-width:150px}
 /* An editable log-book cell: reads as text, offers itself when you go near it.
    Every one of them opens the same row editor (#39). */
 .btn.sm.edit-btn{background:transparent;color:var(--text);border:1px dashed var(--border);font-weight:400}
@@ -198,7 +201,7 @@
      the buttons on their own row instead of a 40px-wide truncated label. */
   .qrow{flex-wrap:wrap}
   .qrow .lbl{flex:1 0 100%;order:-1}
-  .qrow .assign-sel{flex:1}
+  .qrow .assign-sel,.qrow .move-sel{flex:1;max-width:none}
   .active{flex-wrap:wrap}
   .active .progress-bar{flex:1 0 100%;order:1}
 }
@@ -263,6 +266,12 @@ function render(){
         ${CAN_OPERATE ? `<button class="btn sm danger cancel" data-id="${esc(active.id)}">Cancel</button>` : ''}`;
       el.appendChild(ad);
     }
+    // Where else this printer's queued work can go (#43): back onto the pile,
+    // or straight onto another machine. ▲▼ order work *within* a queue; this
+    // moves it between them, so it sits with them.
+    const moveOpts='<option value="none">↩ General queue</option>'
+      +printers.filter(o=>o.id!==p.id)
+               .map(o=>`<option value="${esc(o.id)}">→ ${esc(o.name)}</option>`).join('');
     queue.forEach((j,i)=>{
       const r=document.createElement('div'); r.className='qrow';
       const miss=(j.ams_missing&&j.ams_missing.length)
@@ -272,6 +281,9 @@ function render(){
         ${CAN_OPERATE ? `
         <button class="btn sm ghost up" data-id="${esc(j.id)}" ${i===0?'disabled':''}>▲</button>
         <button class="btn sm ghost down" data-id="${esc(j.id)}" ${i===queue.length-1?'disabled':''}>▼</button>
+        <select class="move-sel" data-id="${esc(j.id)}" title="Move this job to another queue">
+          <option value="">Move to…</option>${moveOpts}
+        </select>
         <button class="btn sm start-one" data-id="${esc(j.id)}" ${(!active&&s.online)?'':'disabled'}>Start</button>
         <button class="btn sm ghost del" data-id="${esc(j.id)}">✕</button>` : ''}`;
       el.appendChild(r);
@@ -286,6 +298,16 @@ function render(){
     el.querySelectorAll('.del').forEach(b=>b.onclick=()=>act(`/api/jobs/${b.dataset.id}`,'DELETE'));
     el.querySelectorAll('.up').forEach(b=>b.onclick=()=>move(p.id,queue,+b.dataset.id,-1));
     el.querySelectorAll('.down').forEach(b=>b.onclick=()=>move(p.id,queue,+b.dataset.id,1));
+    // Same endpoint as the backlog's "Assign to…" — a queue is only ever a
+    // printer_id, and 'none' is the general one (#43). act() reloads, which
+    // puts the select back on its "Move to…" placeholder.
+    // `sel`, not `s` — `s` is this printer's status a few lines up, and quietly
+    // shadowing it is how a handler on this page died once before (#33).
+    el.querySelectorAll('.move-sel').forEach(sel=>sel.onchange=()=>{
+      if(!sel.value) return;
+      act(`/api/jobs/${sel.dataset.id}/assign`,'POST',
+          {printer_id:sel.value==='none'?null:+sel.value});
+    });
   }
   renderHistory();
 }
@@ -698,6 +720,14 @@ ppEl('edit-form').addEventListener('submit',async e=>{
 });
 
 loadAll();
-setInterval(loadAll,2500);
+// The refresh rebuilds every queue row, which shuts an open dropdown in the
+// middle of choosing from it — you pick a printer and the list vanishes. Hold
+// the tick off while a queue control has focus; anything the user does
+// elsewhere (or the move itself, which reloads on its own) releases it.
+const pickingAQueue=()=>{
+  const a=document.activeElement;
+  return !!(a && a.tagName==='SELECT' && a.closest('#queues,#backlog'));
+};
+setInterval(()=>{ if(!pickingAQueue()) loadAll(); },2500);
 </script>
 {% endblock %}

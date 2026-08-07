@@ -439,7 +439,7 @@ function renderFiles() {
         <td data-label="Time">${fmtTime(f.total_time_s)}</td>
         <td data-label="Verified">${f.verified?'<span class="badge ok">verified</span>':'<span class="badge bad">failed</span>'}</td>
         <td><div class="rowbtns">
-          <input class="copies" type="number" min="1" max="99" value="1" title="Copies" ${f.verified?'':'disabled'}>
+          <input class="copies" type="number" min="1" max="500" value="1" title="Copies" ${f.verified?'':'disabled'}>
           <select class="send-sel" data-fid="${f.id}" ${f.verified?'':'disabled'}>
             <option value="">Queue on…</option>
             <option value="general">General queue</option>
@@ -474,7 +474,8 @@ function renderFiles() {
     if (!s.value) return;
     const fid = +s.dataset.fid;
     const copiesEl = s.closest('.rowbtns').querySelector('.copies');
-    const copies = Math.max(1, Math.min(99, +copiesEl.value || 1));
+    // 500 = jobs.service.MAX_COPIES, the most one bulk add may queue.
+    const copies = Math.max(1, Math.min(500, +copiesEl.value || 1));
     const printer_id = s.value === 'general' ? null : +s.value;
     const where = printer_id ? (printers.find(p => p.id === printer_id) || {}).name : 'the general queue';
     s.disabled = true;

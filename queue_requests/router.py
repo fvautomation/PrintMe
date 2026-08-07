@@ -1,18 +1,27 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Request,
+    UploadFile,
+)
+from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy.orm import Session
 
 from auth.models import STAFF_ROLES, User
 from auth.permissions import require_operator, require_requester
+from core.config import settings
 from core.database import get_db
 from core.templates import templates
 from files.models import Part
 from queue_requests import service
-from queue_requests.models import PENDING, PartRequest
+from queue_requests.models import PENDING, PartRequest, RequestAttachment
 from queue_requests.schemas import (
     ApproveRequest,
+    AttachmentRead,
     RejectRequest,
     RequestCreate,
     RequestRead,
@@ -20,6 +29,10 @@ from queue_requests.schemas import (
 from queue_requests.service import RequestError
 
 router = APIRouter()
+
+# Same chunked read as files/router.py: an oversized upload is refused without
+# the whole thing ever being held in memory.
+_UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MiB
 
 
 def _actor(request: Request) -> tuple[int | None, str]:
@@ -30,6 +43,28 @@ def _actor(request: Request) -> tuple[int | None, str]:
 
 def _is_staff(role: str) -> bool:
     return role in STAFF_ROLES
+
+
+def _require_own_or_staff(req: PartRequest, user_id: int | None, role: str) -> None:
+    """403 unless the caller is staff or the request's own author.
+
+    `/api/requests` already hides other people's requests from a requester, but
+    every by-id route has to re-check: the id is guessable, and an attachment
+    download hands back a file someone else uploaded.
+    """
+    if not _is_staff(role) and req.requester_id != user_id:
+        raise HTTPException(403, "That isn't your request")
+
+
+def _require_editable(req: PartRequest, user_id: int | None, role: str) -> None:
+    """As above, plus: a requester may only change a request still pending.
+
+    Once staff have decided, the attachments are the evidence behind that
+    decision — the requester can still read them, but not swap them out.
+    """
+    _require_own_or_staff(req, user_id, role)
+    if not _is_staff(role) and req.status != PENDING:
+        raise HTTPException(409, f"This request was already {req.status}")
 
 
 def _enrich(db: Session, req: PartRequest) -> RequestRead:
@@ -123,3 +158,83 @@ def api_delete(request_id: int, request: Request, db: Session = Depends(get_db))
         if req.requester_id != user_id or req.status != PENDING:
             raise HTTPException(403, "You can only withdraw your own pending request")
     service.delete_request(db, req)
+
+
+# --- Attachments: the design file a requester already has ---
+# Every route here is `require_requester` — attaching what you want printed is
+# part of asking for it — and then narrowed per-request by the helpers above.
+def _load(db: Session, request_id: int, attachment_id: int
+          ) -> tuple[PartRequest, RequestAttachment]:
+    """The request and one of *its* attachments, or 404.
+
+    The parent id is checked, not just used for routing: without it, anyone who
+    owns request 5 could read attachment 99 by asking for
+    `/api/requests/5/attachments/99`.
+    """
+    req = service.get(db, request_id)
+    if not req:
+        raise HTTPException(404, "Request not found")
+    att = service.get_attachment(db, attachment_id)
+    if not att or att.request_id != req.id:
+        raise HTTPException(404, "Attachment not found")
+    return req, att
+
+
+@router.post("/api/requests/{request_id}/attachments",
+             response_model=AttachmentRead, status_code=201,
+             dependencies=[Depends(require_requester)])
+async def api_add_attachment(request_id: int, request: Request,
+                             file: UploadFile = File(...),
+                             db: Session = Depends(get_db)):
+    req = service.get(db, request_id)
+    if not req:
+        raise HTTPException(404, "Request not found")
+    user_id, role = _actor(request)
+    _require_editable(req, user_id, role)
+
+    max_bytes = settings.max_upload_mb * 1024 * 1024
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(_UPLOAD_CHUNK_SIZE)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                413, f"File exceeds the {settings.max_upload_mb} MB upload limit")
+        chunks.append(chunk)
+
+    try:
+        return service.save_attachment(db, req, file.filename or "",
+                                       b"".join(chunks))
+    except RequestError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.get("/api/requests/{request_id}/attachments/{attachment_id}",
+            dependencies=[Depends(require_requester)])
+def api_download_attachment(request_id: int, attachment_id: int, request: Request,
+                            db: Session = Depends(get_db)):
+    """Hand the original bytes back — this is how staff get the file into a slicer."""
+    req, att = _load(db, request_id, attachment_id)
+    user_id, role = _actor(request)
+    _require_own_or_staff(req, user_id, role)
+    path = service.attachment_path(att)
+    if not path.exists():
+        raise HTTPException(404, "That file is no longer on disk")
+    # octet-stream + attachment: never let a browser try to render an upload
+    # from the least-privileged role inline. `original_filename` is sanitized on
+    # the way in (service._display_name), including the quote character.
+    return FileResponse(path, media_type="application/octet-stream",
+                        filename=att.original_filename)
+
+
+@router.delete("/api/requests/{request_id}/attachments/{attachment_id}",
+               status_code=204, dependencies=[Depends(require_requester)])
+def api_delete_attachment(request_id: int, attachment_id: int, request: Request,
+                          db: Session = Depends(get_db)):
+    req, att = _load(db, request_id, attachment_id)
+    user_id, role = _actor(request)
+    _require_editable(req, user_id, role)
+    service.delete_attachment(db, att)

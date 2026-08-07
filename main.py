@@ -55,6 +55,7 @@ async def lifespan(app: FastAPI):
     # 2. Storage directories
     settings.storage_dir.mkdir(parents=True, exist_ok=True)
     settings.uploads_dir.mkdir(parents=True, exist_ok=True)
+    settings.request_uploads_dir.mkdir(parents=True, exist_ok=True)
     _sync = next((m for m in ("OneDrive", "Dropbox", "Google Drive")
                   if m.lower() in str(settings.storage_dir.resolve()).lower()), None)
     if _sync:

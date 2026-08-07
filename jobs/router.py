@@ -102,11 +102,13 @@ def api_create(data: JobCreate, db: Session = Depends(get_db)):
 @router.post("/api/jobs/{job_id}/assign", response_model=JobRead,
              dependencies=[Depends(require_operator)])
 def api_assign(job_id: int, req: AssignRequest, db: Session = Depends(get_db)):
+    """Move a queued job between queues: onto a printer, or `printer_id: null`
+    back to the general queue (#13, #43)."""
     job = service.get(db, job_id)
     if not job:
         raise HTTPException(404, "Job not found")
     try:
-        job = service.assign_to_printer(db, job, req.printer_id)
+        job = service.move_to_queue(db, job, req.printer_id)
     except JobError as exc:
         raise HTTPException(409, str(exc))
     return _enrich(db, job)

@@ -97,6 +97,13 @@ batch-4 and 2026-08-05 collisions, resolved the same way.
 Consciously not built. Not blockers — promote one back to `todos.md` if it starts
 actually hurting.
 
+- **An approval that can't cover the whole request isn't tracked as partly
+  filled** (#42). A request may ask for 10,000 parts but one approval queues at
+  most `MAX_COPIES` (500) plate runs, and the decision note says how far that
+  got ("That's 500 of the 10000 requested"); the request is still `approved`,
+  and the rest is queued by hand from Jobs. A remaining-count on the request
+  would need re-approval, partial states and a way to know when it's satisfied —
+  worth building only if big asks become routine.
 - **No CSV/bulk import for back-filled prints** (#31) — decided against: the form
   covers a machine log book being caught up a few entries at a time, and a CSV
   needs a column contract, a matcher and a dry-run preview to be trustworthy.
@@ -175,6 +182,17 @@ actually hurting.
 - **"The other N the same way" still files only the *part*** (#39). The bulk
   checkbox sends the part/quantity half of the edit to the siblings, never this
   print's day, printer or duration — those are facts about one print.
+- **A moved job lands at the end of its new queue, not at the same position**
+  (#43). Position numbers only mean something inside one queue, so "third on P1"
+  has no counterpart on P2 or in the backlog; the move appends and ▲▼ put it
+  where it belongs. Also: moving is a per-row *Move to…* select, not drag and
+  drop between queue panels — the select is the control that already works on a
+  phone and for the keyboard, and it is the same one the backlog uses.
+- **Only a queued job can change queues** (#43). A starting or printing job is
+  on the machine that is running it — the file is already on its SD card — so
+  moving it is Cancel, then move, then Start. A finished one is history and
+  moves via the log-book editor (#39), which is a different question ("this was
+  logged against the wrong machine") from this one ("print this somewhere else").
 - **Filing "the other N the same way" is a client-side loop, not a bulk endpoint**
   (#35). It PATCHes each job in turn and reports how far it got; the matching rule
   (same printer-reported name, still unfiled) is a UI convenience, and putting it in

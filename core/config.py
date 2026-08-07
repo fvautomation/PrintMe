@@ -153,6 +153,17 @@ class Settings(BaseSettings):
         return self.storage_dir / "uploads"
 
     @property
+    def request_uploads_dir(self) -> Path:
+        """Source files (STEP/STL/Bambu project) attached to a part request.
+
+        Deliberately *not* `uploads_dir`. That directory holds verified
+        `.gcode.3mf` the app will FTP to a printer's SD card; these are
+        un-sliced design files nobody can print. Keeping them in separate trees
+        means a stray STL can never be picked up as a printable revision.
+        """
+        return self.storage_dir / "request_uploads"
+
+    @property
     def log_dir(self) -> Path:
         return self.storage_dir / "logs"
 

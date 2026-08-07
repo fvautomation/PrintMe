@@ -171,6 +171,10 @@ settings matter for that:
 3. **Jobs** — add a file to a printer's queue, reorder freely, and **explicitly
    Start** (nothing auto-starts). On `FINISH` the job is logged success and the
    plate's object count is credited to the part; on `FAILED` the error is logged.
+   Queued work is not stuck where it was put: *Move to…* on any queued row sends
+   it to another printer or back to the general queue, and the general queue's
+   *Assign to…* sends it out again. A print that is already running stays on its
+   machine — cancel it first.
 4. **Log book** (bottom of the Jobs page) — every print the machines run, not
    just PrintMe's own. A print started from Bambu Studio, Bambu Handy or the
    printer's touchscreen is adopted from telemetry and logged too, tagged
@@ -204,6 +208,23 @@ settings matter for that:
    pick*: a stacked-bar (or line) chart over days/weeks/months, totals per part,
    and a CSV export. Prints land in the period they finished in. The current
    report is in the page URL, so a report can be bookmarked or pasted to someone.
+7. **Requests** — how everyone else asks for a print, including people who can
+   see nothing else in the app. Two ways to ask, and a request can use both:
+   * **Something we've printed before** — pick it from the *Part* list. Parts
+     with a sliced file ready are grouped under *Printed before* and show their
+     material; approving one is a single click, because the file already exists.
+   * **A file you already have** — attach the **STEP**, **STL** or **Bambu
+     Studio `.3mf` project**, up to five files per request. PrintMe doesn't
+     slice, so this is a handoff: staff download the attachment straight from
+     the request row, slice it, upload the resulting `.gcode.3mf` on **Files**,
+     then approve the request against that file. The approve dialog lists the
+     attachments for exactly that reason.
+
+   Attachments are kept apart from the print library on purpose — a STEP file
+   can never be mistaken for something a printer could run. Staff (and the
+   person who sent it) can download an attachment at any time; nobody else can.
+   Files can be added or removed while a request is still pending, and are
+   frozen once it's approved or rejected.
 
 ## Logs (admin) — when something doesn't work on the server
 
@@ -293,8 +314,10 @@ is gitignored. Three things have to travel: the repo, `.env`, and a data snapsho
 
 Safe to run while prints are going: the DB is copied through SQLite's
 online-backup API, so the snapshot is consistent without stopping the app.
-Uploads go in the same archive, alongside a `manifest.json` of row/file counts to
-verify against after the restore.
+Both file trees go in the same archive — the sliced `.gcode.3mf` library
+(`uploads/`) and the STEP/STL/3mf files attached to requests
+(`request_uploads/`) — alongside a `manifest.json` of row/file counts to verify
+against after the restore.
 
 On the new host, after `git clone` and copying `.env` across by hand (re-check
 `SECRET_KEY`, `ADMIN_PASSWORD`, `SESSION_HTTPS_ONLY`; `STORAGE_DIR` is ignored

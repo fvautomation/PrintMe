@@ -22,13 +22,21 @@
 <dialog id="new-dialog">
   <form id="new-form">
     <h2>Request a print</h2>
+    <p class="muted hint">Pick something we've printed before, or send us the file you already have.</p>
     <label>Part<select name="part_id" id="sel-part"></select></label>
     <label>Or describe it<input name="part_text" id="in-text" placeholder="e.g. left bracket, v2" maxlength="200"></label>
-    <label>How many<input name="quantity" id="in-qty" type="number" min="1" max="99" value="1"></label>
+    <label>Or attach your file
+      <input type="file" id="in-files" multiple accept=".step,.stp,.stl,.3mf">
+    </label>
+    <p class="muted hint">STEP, STL or a Bambu Studio <code>.3mf</code> project — we'll slice it.</p>
+    <ul id="file-list" class="picked"></ul>
+    <!-- Parts, not prints (#42). How many plates that turns into is worked out
+         at approval, when the file being printed is known. -->
+    <label>How many parts<input name="quantity" id="in-qty" type="number" min="1" max="10000" value="1"></label>
     <label>Note (optional)<textarea name="note" id="in-note" rows="2" placeholder="Why / when you need it"></textarea></label>
     <div class="dialog-actions">
       <button type="button" id="new-cancel" class="btn ghost">Cancel</button>
-      <button class="btn">Submit request</button>
+      <button class="btn" id="new-submit">Submit request</button>
     </div>
     <div id="new-error" class="alert-error" style="display:none"></div>
   </form>
@@ -39,11 +47,25 @@
   <form id="approve-form">
     <h2>Approve &amp; queue</h2>
     <div id="approve-what" class="muted"></div>
+    <!-- Attached design files, if any: download, slice, upload the .gcode.3mf
+         on /files, then come back and pick it below. -->
+    <div id="approve-attached" style="display:none">
+      <div class="attached-head">Attached by the requester — slice these first:</div>
+      <ul id="ap-atts" class="picked"></ul>
+    </div>
     <label>File to print<select name="file_id" id="ap-file" required></select></label>
     <div class="two">
       <label>Queue on<select name="printer_id" id="ap-printer"></select></label>
-      <label>Copies<input name="copies" id="ap-copies" type="number" min="1" max="99" value="1"></label>
+      <!-- The request is a part count; the queue is plate runs. Rounding is a
+           choice because a plate is indivisible — spares are free on a clip and
+           expensive on a 9-hour housing (#42). -->
+      <label>Round part count<select id="ap-round">
+        <option value="up">Up — spares, never short</option>
+        <option value="down">Down — short, never spare</option>
+      </select></label>
     </div>
+    <label>Plate runs to queue<input name="copies" id="ap-copies" type="number" min="1" max="500" value="1"></label>
+    <p class="muted hint" id="ap-math"></p>
     <label>Note to requester (optional)<input name="note" id="ap-note"></label>
     <div class="dialog-actions">
       <button type="button" id="approve-cancel" class="btn ghost">Cancel</button>
@@ -58,10 +80,23 @@
 .tbl td{vertical-align:top}
 .reqbtns{display:flex;gap:6px;justify-content:flex-end}
 .decision{color:var(--muted);font-size:12px;margin-top:3px}
-dialog{width:400px}
+dialog{width:440px}
+.hint{font-size:12px;margin:-4px 0 8px}
+
+/* Attached design files: the chips in a table row and the list in both dialogs. */
+.picked{list-style:none;margin:4px 0 10px;padding:0;font-size:12px}
+.picked li{display:flex;align-items:center;gap:6px;padding:2px 0;color:var(--muted)}
+.attached-head{font-size:12px;color:var(--muted);margin-top:6px}
+.atts{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.att{display:inline-flex;align-items:center;gap:5px;font-size:12px;line-height:1.6;
+     padding:1px 8px;border:1px solid var(--border);border-radius:10px;
+     text-decoration:none;color:inherit}
+.att:hover{border-color:var(--accent)}
+.att .kind{color:var(--muted);text-transform:uppercase;font-size:10px;letter-spacing:.03em}
 
 @media (max-width:640px){
   .reqbtns{justify-content:flex-start}
+  dialog{width:auto}
 }
 </style>
 {% endblock %}
@@ -73,8 +108,10 @@ let requests=[], parts=[], files=[], printers=[];
 const fmtDate=s=>s?new Date(s).toLocaleString():'—';
 
 document.getElementById('intro').textContent = STAFF
-  ? 'Review incoming requests and approve them into the queue, or reject with a note.'
-  : 'Submit a request for something you’d like printed. Staff will review and queue it.';
+  ? 'Review incoming requests and approve them into the queue, or reject with a note. '
+    + 'An attached STEP/STL has to be sliced and uploaded on Files before it can be queued.'
+  : 'Ask for something we’ve printed before, or attach the STEP, STL or Bambu project '
+    + 'you already have. Staff will review and queue it.';
 document.querySelector('.who-col').style.display = STAFF ? '' : 'none';
 
 async function loadAll(){
@@ -86,6 +123,20 @@ async function loadAll(){
   render();
 }
 
+const fmtSize=b=> b>=1048576 ? (b/1048576).toFixed(1)+' MB'
+               : b>=1024 ? Math.round(b/1024)+' KB' : b+' B';
+
+// Attached design files, as download links. Staff click these to get the STEP
+// or STL into a slicer; the requester gets back exactly what they sent.
+function attChips(r){
+  if(!r.attachments || !r.attachments.length) return '';
+  return `<div class="atts">`+r.attachments.map(a=>
+    `<a class="att" href="/api/requests/${esc(r.id)}/attachments/${esc(a.id)}" download`
+    +` title="${esc(a.original_filename)} — ${esc(fmtSize(a.size_bytes))}">`
+    +`<span class="kind">${esc(a.kind)}</span>${esc(a.original_filename)}</a>`).join('')
+    +`</div>`;
+}
+
 function render(){
   const body=document.getElementById('req-body'); body.innerHTML='';
   if(!requests.length){ body.innerHTML=`<tr><td colspan="6" class="muted">No requests yet.</td></tr>`; return; }
@@ -94,7 +145,7 @@ function render(){
     // data-label feeds the mobile card layout, where the header row is hidden.
     const who = STAFF ? `<td data-label="Requested by">${esc(r.requester_name||'—')}</td>` : '';
     tr.innerHTML=`<td data-label="When">${esc(fmtDate(r.created_at))}</td>${who}
-      <td data-label="What">${esc(r.label||'')}</td>
+      <td data-label="What">${esc(r.label||'')}${attChips(r)}</td>
       <td data-label="Note">${r.note?`<span>${esc(r.note)}</span>`:'<span class="muted">—</span>'}
         ${r.decision_note?`<div class="decision">→ ${esc(r.decision_note)}</div>`:''}</td>
       <td data-label="Status"><span class="badge ${esc(r.status)}">${esc(r.status)}</span></td>
@@ -117,15 +168,38 @@ function render(){
 
 // New request
 const nd=document.getElementById('new-dialog');
+const fileInput=document.getElementById('in-files');
+
+// Material (from the part's files) rides along so a requester can tell two
+// otherwise identically-named revisions apart. Parts split into two groups:
+// a requester can't see the file library, so "we have a sliced file for this,
+// approving is one click" versus "this part exists but has never been sliced"
+// is not something they could otherwise work out.
+function partOption(p){
+  return `<option value="${esc(p.id)}">${esc(p.name)}${p.number?' ('+esc(p.number)+')':''}`
+    +`${p.materials&&p.materials.length?' — '+esc(p.materials.join(' / ')):''}</option>`;
+}
+function partOptions(){
+  const ready=parts.filter(p=>p.printable), rest=parts.filter(p=>!p.printable);
+  let html='<option value="">— pick a part —</option>';
+  if(ready.length) html+=`<optgroup label="Printed before">${ready.map(partOption).join('')}</optgroup>`;
+  if(rest.length)  html+=`<optgroup label="No print file yet">${rest.map(partOption).join('')}</optgroup>`;
+  return html;
+}
+
+function renderPicked(){
+  const ul=document.getElementById('file-list');
+  ul.innerHTML=[...fileInput.files].map(f=>
+    `<li>${esc(f.name)} <span class="muted">${esc(fmtSize(f.size))}</span></li>`).join('');
+}
+fileInput.addEventListener('change',renderPicked);
+
 document.getElementById('new-btn').onclick=()=>{
-  // Material (from the part's files) rides along so a requester can tell two
-  // otherwise identically-named revisions apart.
-  document.getElementById('sel-part').innerHTML='<option value="">— pick a part —</option>'
-    +parts.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}${p.number?' ('+esc(p.number)+')':''}`
-      +`${p.materials&&p.materials.length?' — '+esc(p.materials.join(' / ')):''}</option>`).join('');
+  document.getElementById('sel-part').innerHTML=partOptions();
   document.getElementById('in-text').value='';
   document.getElementById('in-qty').value=1;
   document.getElementById('in-note').value='';
+  fileInput.value=''; renderPicked();
   document.getElementById('new-error').style.display='none';
   nd.showModal();
 };
@@ -133,29 +207,103 @@ document.getElementById('new-cancel').onclick=()=>nd.close();
 document.getElementById('new-form').addEventListener('submit',async e=>{
   e.preventDefault();
   const pv=document.getElementById('sel-part').value;
-  const body={ part_id: pv?+pv:null,
-    part_text: document.getElementById('in-text').value.trim()||null,
+  const picked=[...fileInput.files];
+  // The request is created before its files exist — they're uploaded against
+  // its id — so an attachment can't satisfy the server's "say what you want"
+  // rule. Name it after the first file so the inbox row reads as something
+  // ("bracket.step ×2") rather than as a blank subject.
+  const text=document.getElementById('in-text').value.trim()
+    || (picked.length && !pv ? picked[0].name : '');
+  const body={ part_id: pv?+pv:null, part_text: text||null,
     quantity:+document.getElementById('in-qty').value,
     note: document.getElementById('in-note').value.trim()||null };
   const err=document.getElementById('new-error'); err.style.display='none';
-  try{ await api('/api/requests',{method:'POST',body:JSON.stringify(body)}); nd.close(); loadAll(); }
+  const submit=document.getElementById('new-submit');
+  submit.disabled=true;
+  try{
+    const req=await api('/api/requests',{method:'POST',body:JSON.stringify(body)});
+    // Sequential, not Promise.all: a STEP file is big and the per-request cap
+    // is checked server-side per upload, so racing them can both overshoot the
+    // limit and saturate the link from a phone.
+    for(const f of picked){
+      submit.textContent=`Uploading ${f.name}…`;
+      const fd=new FormData(); fd.append('file',f);
+      // Not api(): that sets Content-Type: application/json, which would stop
+      // the browser writing the multipart boundary.
+      const res=await fetch(`/api/requests/${req.id}/attachments`,{method:'POST',body:fd});
+      if(!res.ok){
+        let detail=null;
+        try{ detail=(await res.json()).detail; }catch{}
+        // The request itself is already in; say which file didn't make it
+        // rather than implying the whole submission failed.
+        throw new Error(`${f.name}: ${detail||res.status+' '+res.statusText}`);
+      }
+    }
+    nd.close();
+  }
   catch(ex){ err.textContent=ex.message; err.style.display='block'; }
+  finally{ submit.disabled=false; submit.textContent='Submit request'; loadAll(); }
 });
 
 // Approve (staff)
 const ad=document.getElementById('approve-dialog');
-let approveId=null;
+// Mirrors jobs.service.MAX_COPIES — the server refuses more in one bulk add.
+const MAX_COPIES=500;
+let approveId=null, approveQty=1;
+
+// The request asks for parts; the queue takes plate runs. These three mirror
+// queue_requests.service.plate_runs() so the dialog shows the same arithmetic
+// the server would do, and the operator can see what they're agreeing to
+// before they send it — the number in the box is what actually gets queued.
+function apPerPlate(){
+  const o=document.getElementById('ap-file').selectedOptions[0];
+  return Math.max(1, +(o&&o.dataset.per)||1);
+}
+function apRecalc(){
+  const per=apPerPlate(), q=Math.max(1,approveQty);
+  const runs=document.getElementById('ap-round').value==='down'
+    ? Math.max(1,Math.floor(q/per)) : Math.ceil(q/per);
+  document.getElementById('ap-copies').value=Math.min(runs,MAX_COPIES);
+  apMath();
+}
+function apMath(){
+  const per=apPerPlate();
+  const runs=Math.max(1,+document.getElementById('ap-copies').value||1);
+  const made=runs*per, diff=made-approveQty;
+  let t=`${per} per plate — ${runs} run${runs===1?'':'s'} makes ${made} of the ${approveQty} requested`;
+  t += diff>0 ? `, ${diff} spare.` : diff<0 ? `, ${-diff} short.` : '.';
+  if(runs>=MAX_COPIES && Math.ceil(approveQty/per)>MAX_COPIES)
+    t+=` ${MAX_COPIES} runs is the most one approval can queue — queue the rest from Jobs.`;
+  document.getElementById('ap-math').textContent=t;
+}
+document.getElementById('ap-round').onchange=apRecalc;
+document.getElementById('ap-file').onchange=apRecalc;
+document.getElementById('ap-copies').oninput=apMath;
+
 function openApprove(r){
-  approveId=r.id;
+  approveId=r.id; approveQty=r.quantity||1;
   document.getElementById('approve-what').textContent=`Request: ${r.label}`;
+  // An attached STEP/STL isn't printable — the approve still needs a verified
+  // .gcode.3mf from the library. Surface the downloads here so the missing step
+  // (slice it, upload it on /files) is obvious rather than a dead end.
+  const atts=r.attachments||[];
+  document.getElementById('approve-attached').style.display=atts.length?'':'none';
+  document.getElementById('ap-atts').innerHTML=atts.map(a=>
+    `<li><a class="att" href="/api/requests/${esc(r.id)}/attachments/${esc(a.id)}" download>`
+    +`<span class="kind">${esc(a.kind)}</span>${esc(a.original_filename)}</a>`
+    +`<span class="muted">${esc(fmtSize(a.size_bytes))}</span></li>`).join('');
   const vf=files.filter(f=>f.verified);
   // Prefer files linked to the requested part.
   vf.sort((a,b)=> (b.part_id===r.part_id) - (a.part_id===r.part_id));
-  document.getElementById('ap-file').innerHTML=vf.map(f=>`<option value="${esc(f.id)}">${esc(f.original_filename)}</option>`).join('')
+  // data-per: parts on one plate of that file, which is what turns the
+  // requested part count into plate runs.
+  document.getElementById('ap-file').innerHTML=vf.map(f=>
+    `<option value="${esc(f.id)}" data-per="${esc(f.quantity_per_print)}">${esc(f.original_filename)}</option>`).join('')
     || '<option value="">No verified files — upload one first</option>';
   document.getElementById('ap-printer').innerHTML='<option value="">— General queue —</option>'
     +printers.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
-  document.getElementById('ap-copies').value=r.quantity||1;
+  document.getElementById('ap-round').value='up';
+  apRecalc();
   document.getElementById('ap-note').value='';
   document.getElementById('approve-error').style.display='none';
   ad.showModal();

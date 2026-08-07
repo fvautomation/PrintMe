@@ -335,6 +335,9 @@ def test_diagnostics_reports_the_schema_and_storage_state(capturing, client_as):
     assert d["schema"]["missing_tables"] == []
     assert d["storage"]["storage_writable"] is True
     assert d["storage"]["uploads_writable"] is True
+    # Reported separately from uploads/: a read-only request_uploads/ breaks
+    # only the request inbox, and must not hide behind a green Uploads row.
+    assert d["storage"]["request_uploads_writable"] is True
     assert d["capture"]["installed"] is True
 
 

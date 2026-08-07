@@ -348,19 +348,104 @@ Everything lives in the `jobs/` feature package:
 - `jobs/service.py` — the logic. `backlog()` selects `printer_id IS NULL AND
   status='queued'`; `queue_for_printer()` is the same query for one printer;
   `_next_position()` numbers within whichever of the two the job belongs to;
-  `assign_to_printer()` moves a backlog job onto a printer (appending to its
-  queue); `create_jobs()` accepts `printer_id=None` to queue into the backlog.
+  `move_to_queue()` sets `printer_id` (appending to the destination);
+  `create_jobs()` accepts `printer_id=None` to queue into the backlog.
 - `jobs/router.py` — `GET /api/jobs/backlog`, `POST /api/jobs`
   (`printer_id` omitted ⇒ backlog), `POST /api/jobs/{id}/assign`.
 - `templates/jobs.html` — the "General queue" section with the per-row
   *Assign to…* control, rendered from the same `/api/jobs` payload as the
-  per-printer queues.
+  per-printer queues, which carry the matching *Move to…* control.
+
+**Moving work is one operation in every direction (#43).** Because a queue *is*
+`printer_id`, `move_to_queue(job, printer_id)` covers backlog → printer,
+printer → backlog (a machine goes down, the work goes back on the pile) and
+printer → printer directly, with no round trip through the backlog and no
+second endpoint: `POST /api/jobs/{id}/assign` takes `printer_id: null` for the
+general queue. `printer_id` is required, not defaulted — a move with no stated
+destination is a client bug, and defaulting it would answer that bug by
+emptying a printer's queue. Only a `queued` job moves (a running print belongs
+to the machine it is on), and a move to the queue the job is already in is a
+no-op rather than a shuffle to the back. The ▲▼ buttons order work *within* a
+queue; `reorder()` is still what repositions it after a move.
 
 Three paths put work into the backlog, all funnelling through
 `jobs.service.create_jobs`: the jobs-page add dialog, the files page's
 "Queue on… → General queue", and an approved part request
 (`queue_requests/service.py`). `start_job()` refuses an unassigned job — a job
 must be pulled onto a printer before it can print.
+
+---
+
+## Requests: two ways to ask, one way to print
+
+`/requests` is the surface for the least-privileged role. A requester says what
+they want in one of two ways, and a request may use both:
+
+| Way in | Column / table | What approval costs |
+| --- | --- | --- |
+| Pick a part we've printed before | `part_requests.part_id` | one click — a verified `.gcode.3mf` already exists |
+| Attach the file you already have | `request_attachments` | staff download → slice → upload to `/files` → approve |
+
+**A request is a part count; the queue is plate runs (#42).** `part_requests.quantity`
+is what the requester actually wants — "2500 clips", up to
+`service.MAX_REQUEST_QUANTITY` (10,000, the same ceiling as
+`jobs.service.MAX_MANUAL_QUANTITY`, so what can be asked for and what can be
+recorded as produced agree). The requester has no idea the plate is 4-up, and
+shouldn't need one: `service.plate_runs()` does the conversion at approval,
+against the file actually being printed, exactly as `guess_for_part()` does for
+a back-filled print.
+
+- **Rounding is the approver's call, not a rule.** A plate is indivisible, so 10
+  clips off a 4-up plate is either 3 runs (12, two spare) or 2 runs (8, two
+  short). Which is right depends on the part — spares are free on a clip and
+  expensive on a 9-hour housing — so `ApproveRequest.rounding` offers both and
+  the dialog shows what each yields. An explicit `copies` is taken as plate runs
+  and overrides the conversion entirely.
+- **Never zero.** A request smaller than one plate still queues one plate;
+  approving something has to queue something.
+- **The ask and the queue are bounded separately.** `jobs.service.MAX_COPIES`
+  (500) caps one bulk add or one approval, because a queue is a work list people
+  reorder by hand and 10,000 rows in it is not one. A derived run count is capped
+  rather than refused, and the shortfall is spelled out in `decision_note` — an
+  approval never quietly means "approved, 400 short".
+
+**Attachments are not print files, and the schema says so.** A STEP or STL — or
+a Bambu Studio `.3mf` *project*, which is a source file, not a sliced plate —
+lives in its own table and its own directory
+(`settings.request_uploads_dir`, i.e. `<storage>/request_uploads`), never in
+`print_files` / `<storage>/uploads`. That separation is the whole design:
+
+- The app has no slicer. Nothing in `request_attachments` is parsed, verified,
+  or printable, so a row that *looked* like a `PrintFile` would be a lie the
+  queue could act on.
+- `files/service.py` only ever reads `print_files`, and `jobs` can only
+  reference one. An attachment therefore cannot reach a printer by accident.
+- `<storage>/uploads` is the FTP staging area — every name in it is a candidate
+  remote filename on an SD card. Design files have no business there.
+
+Approval is unchanged by any of this: `approve()` still demands a verified
+`PrintFile`. The staff path for an attachment is download → slice → upload on
+`/files` → approve against that file, and the approve dialog lists the
+attachments precisely so that missing step is visible rather than a dead end.
+
+Authorization is per-request, not per-role: `/api/requests` already hides other
+people's rows from a requester, but every by-id attachment route re-checks
+owner-or-staff, and the download re-checks that the attachment belongs to the
+request in the path — otherwise owning request 5 would read attachment 99. A
+requester may add and remove files only while the request is `pending`; after a
+decision the attachments are the evidence behind it, readable but frozen.
+
+Two things bound the surface: an extension allowlist
+(`service.ALLOWED_EXTENSIONS`) and a per-request count
+(`service.MAX_ATTACHMENTS`), on top of the shared `MAX_UPLOAD_MB` size limit
+that `files/router.py` also enforces by reading in chunks. The stored name is a
+uuid plus the *matched* extension, never the uploader's own string; the
+uploader's name survives only as `original_filename`, sanitized on the way in
+because it is echoed in a `Content-Disposition` header and rendered into the
+staff inbox by the lowest-privileged role in the app.
+
+Deleting a request unlinks its bytes (`service.delete_request`) — the FK cascade
+takes the rows, but nothing in SQLite touches the disk.
 
 ---
 

@@ -8,10 +8,14 @@
 # volume. Safe to run while prints are going.
 #
 # What travels: app.db -- parts, print_files, jobs (the whole print log book,
-# including externally-started prints), printers, users, part_requests -- plus
-# uploads/. Nothing in the DB holds an absolute path (PrintFile stores only a
-# uuid `stored_name`; the directory comes from STORAGE_DIR at runtime), so a
-# snapshot taken on the Windows host restores cleanly onto a Linux server.
+# including externally-started prints), printers, users, part_requests,
+# request_attachments -- plus BOTH file trees: uploads/ (the sliced .gcode.3mf
+# library) and request_uploads/ (STEP/STL/3mf design files attached to a
+# request). Each is pointed at by rows that travel in app.db, so leaving one out
+# would restore a database full of downloads that 404. Nothing in the DB holds
+# an absolute path (a file row stores only a uuid `stored_name`; the directory
+# comes from STORAGE_DIR at runtime), so a snapshot taken on the Windows host
+# restores cleanly onto a Linux server.
 #
 # What does NOT travel, on purpose:
 #   go2rtc.yaml -- the camera manager regenerates it on boot.
@@ -115,7 +119,8 @@ if ($summary) {
     foreach ($p in $s.db_rows.PSObject.Properties) {
         Write-Host ("  {0,-14} {1} rows" -f $p.Name, $p.Value)
     }
-    Write-Host ("  {0,-14} {1} files, {2} MB" -f 'uploads', $s.upload_files, [math]::Round($s.upload_bytes / 1MB, 2))
+    # Both file trees (uploads/ + request_uploads/) counted together.
+    Write-Host ("  {0,-14} {1} files, {2} MB" -f 'files', $s.upload_files, [math]::Round($s.upload_bytes / 1MB, 2))
 }
 
 Write-Host ""

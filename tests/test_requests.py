@@ -89,12 +89,76 @@ def test_submit_free_text_ok(db):
     assert r.part_text == "a widget"
 
 
+# --- how many parts may be asked for (#42) ---
+def test_quantity_up_to_ten_thousand_accepted(db, part):
+    r = service.create_request(
+        db, None, RequestCreate(part_id=part.id,
+                                quantity=service.MAX_REQUEST_QUANTITY))
+    assert r.quantity == 10_000
+
+
+@pytest.mark.parametrize("qty", [0, -1, 10_001])
+def test_quantity_out_of_range_rejected(db, part, qty):
+    with pytest.raises(RequestError, match="Quantity"):
+        service.create_request(db, None,
+                               RequestCreate(part_id=part.id, quantity=qty))
+
+
+# --- part count -> whole plate runs (#42) ---
+@pytest.mark.parametrize("qty,per,rounding,runs", [
+    (10, 4, "up", 3),          # 12 made, two spare
+    (10, 4, "down", 2),        # 8 made, two short
+    (12, 4, "up", 3),          # divides evenly, both ways agree
+    (12, 4, "down", 3),
+    (10, 25, "down", 1),       # under one plate still queues one
+    (7, 1, "up", 7),           # 1-up: runs are parts
+])
+def test_plate_runs(qty, per, rounding, runs):
+    assert service.plate_runs(qty, per, rounding) == runs
+
+
+def test_approve_converts_parts_to_plate_runs(db, part, pf):
+    pf.quantity_per_print = 4
+    db.commit()
+    r = service.create_request(db, None, RequestCreate(part_id=part.id, quantity=10))
+    service.approve(db, r, 1, ApproveRequest(file_id=pf.id))
+    assert len(jobs_service.backlog(db)) == 3        # rounds up by default
+    assert "12 of the 10 requested" in r.decision_note
+
+
+def test_approve_can_round_down(db, part, pf):
+    pf.quantity_per_print = 4
+    db.commit()
+    r = service.create_request(db, None, RequestCreate(part_id=part.id, quantity=10))
+    service.approve(db, r, 1, ApproveRequest(file_id=pf.id, rounding="down"))
+    assert len(jobs_service.backlog(db)) == 2
+    assert "8 of the 10 requested" in r.decision_note
+
+
+def test_approve_caps_plate_runs_and_says_so(db, part, pf):
+    """A 10,000-part ask is legal; queueing 10,000 rows at once is not."""
+    r = service.create_request(db, None, RequestCreate(part_id=part.id,
+                                                       quantity=10_000))
+    service.approve(db, r, 1, ApproveRequest(file_id=pf.id))
+    assert len(jobs_service.backlog(db)) == jobs_service.MAX_COPIES
+    assert "500 of the 10000 requested" in r.decision_note
+
+
+def test_approve_explicit_copies_ignores_rounding(db, part, pf):
+    pf.quantity_per_print = 4
+    db.commit()
+    r = service.create_request(db, None, RequestCreate(part_id=part.id, quantity=10))
+    service.approve(db, r, 1, ApproveRequest(file_id=pf.id, copies=5,
+                                             rounding="down"))
+    assert len(jobs_service.backlog(db)) == 5
+
+
 def test_approve_creates_backlog_jobs(db, part, pf):
     r = service.create_request(db, None, RequestCreate(part_id=part.id, quantity=2))
     service.approve(db, r, decider_id=1, data=ApproveRequest(file_id=pf.id))
     assert r.status == APPROVED
     backlog = jobs_service.backlog(db)
-    assert len(backlog) == 2                 # defaulted to the request quantity
+    assert len(backlog) == 2                 # 1-up file: 2 parts = 2 plate runs
     assert all(j.printer_id is None for j in backlog)
 
 

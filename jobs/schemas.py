@@ -92,8 +92,12 @@ class ReorderRequest(BaseModel):
 
 
 class AssignRequest(BaseModel):
-    # Pull a backlog job into this printer's queue (#13).
-    printer_id: int
+    # Which queue the job should sit in (#13, #43). A printer id pulls it onto
+    # that printer — from the backlog or straight off another printer — and
+    # `null` sends it back to the general queue. Required rather than defaulted:
+    # "move this job" with no destination is a client bug, and defaulting it to
+    # None would quietly answer that bug by emptying a printer's queue.
+    printer_id: int | None
 
 
 class JobLogUpdate(BaseModel):

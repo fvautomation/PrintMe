@@ -45,6 +45,13 @@ class JobError(Exception):
     """Raised for expected job-operation failures (mapped to HTTP 4xx/409)."""
 
 
+# Plate runs one bulk add / one approval may queue. A queue is a work list that
+# people reorder by hand, so it is bounded well below what a request may ask for
+# (#42): 10,000 clips is a reasonable ask, 10,000 rows in the backlog is not a
+# usable queue. Big asks get queued in batches.
+MAX_COPIES = 500
+
+
 class AmsMappingError(JobError):
     """Raised when plate filaments can't be matched to loaded AMS trays.
 
@@ -120,8 +127,8 @@ def create_jobs(db: Session, data: JobCreate) -> list[Job]:
         raise JobError("Printer not found")
 
     copies = data.copies if data.copies is not None else 1
-    if copies < 1 or copies > 99:
-        raise JobError("Copies must be between 1 and 99")
+    if copies < 1 or copies > MAX_COPIES:
+        raise JobError(f"Copies must be between 1 and {MAX_COPIES}")
 
     pos = _next_position(db, data.printer_id)
     jobs: list[Job] = []
@@ -151,15 +158,25 @@ def create_job(db: Session, data: JobCreate) -> Job:
     return create_jobs(db, data)[0]
 
 
-def assign_to_printer(db: Session, job: Job, printer_id: int) -> Job:
-    """Pull a backlog job into a specific printer's queue (#13).
+def move_to_queue(db: Session, job: Job, printer_id: int | None) -> Job:
+    """Move a queued job into another queue (#13, #43).
 
-    Appends to the end of that printer's queue; use reorder() to reposition.
+    One operation covers every direction, because a queue is only ever
+    `printer_id`: backlog -> printer (the original #13 assignment), printer ->
+    backlog (a machine goes down and the work should go back on the pile), and
+    printer -> another printer directly, without a round trip through the
+    backlog. `printer_id=None` is the general queue.
+
+    Appends to the end of the destination; use reorder() to reposition. A move
+    to the queue the job is already in is a no-op rather than a shuffle to the
+    back — nobody asking to "move it to P1" from P1 means "and put it last".
     """
     if job.status != QUEUED:
         raise JobError(f"Job is '{job.status}', not queued")
-    if not db.get(Printer, printer_id):
+    if printer_id is not None and not db.get(Printer, printer_id):
         raise JobError("Printer not found")
+    if printer_id == job.printer_id:
+        return job
     # Compute the target position BEFORE reassigning, so the job being moved
     # isn't counted against the destination queue (matters under autoflush).
     new_pos = _next_position(db, printer_id)
@@ -167,7 +184,8 @@ def assign_to_printer(db: Session, job: Job, printer_id: int) -> Job:
     job.position = new_pos
     db.commit()
     db.refresh(job)
-    logger.info("job %s: assigned to printer %s", job.id, printer_id)
+    logger.info("job %s: moved to %s", job.id,
+                f"printer {printer_id}" if printer_id else "the general queue")
     return job
 
 

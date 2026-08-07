@@ -132,7 +132,8 @@ if [ -e /data/storage ]; then
     echo '  previous storage/ kept as storage.pre-restore-$stamp'
 fi
 mv /data/.restore-tmp/storage /data/storage
-mkdir -p /data/storage/uploads
+# Both file trees, in case the archive predates one of them.
+mkdir -p /data/storage/uploads /data/storage/request_uploads
 mv /data/.restore-tmp/manifest.json /data/last-restore.json 2>/dev/null || true
 rm -rf /data/.restore-tmp
 printf '  restored app.db (%s bytes) and %s upload files\n' \

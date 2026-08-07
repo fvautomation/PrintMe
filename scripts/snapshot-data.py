@@ -28,12 +28,17 @@ from pathlib import Path
 
 DATA = Path("/data/storage")
 DB = DATA / "app.db"
+# Both file trees, because both are referenced by rows that travel in app.db:
+# print_files -> uploads/, request_attachments -> request_uploads/. Backing up
+# only one would restore a database full of downloads that 404.
 UPLOADS = DATA / "uploads"
+REQUEST_UPLOADS = DATA / "request_uploads"
 OUT = Path("/backup")
 
 # Row counts recorded in the manifest so a restore can be verified against the
 # source. A missing table (older schema) is reported as null, not an error.
-TABLES = ("parts", "print_files", "jobs", "printers", "users", "part_requests")
+TABLES = ("parts", "print_files", "jobs", "printers", "users", "part_requests",
+          "request_attachments")
 
 
 def snapshot_db(dest: Path) -> dict[str, int | None]:
@@ -56,12 +61,13 @@ def snapshot_db(dest: Path) -> dict[str, int | None]:
         src.close()
 
 
-def upload_stats() -> tuple[int, int]:
+def upload_stats(*trees: Path) -> tuple[int, int]:
     files = total = 0
-    for root, _dirs, names in os.walk(UPLOADS):
-        for name in names:
-            files += 1
-            total += os.path.getsize(os.path.join(root, name))
+    for tree in trees:
+        for root, _dirs, names in os.walk(tree):
+            for name in names:
+                files += 1
+                total += os.path.getsize(os.path.join(root, name))
     return files, total
 
 
@@ -71,12 +77,15 @@ def main() -> None:
         raise SystemExit("FATAL: ARCHIVE env var not set.")
     if not DB.exists():
         raise SystemExit(f"FATAL: no app.db at {DATA} -- nothing to back up.")
+    # Created if absent so `tar.add` below always has something to add: a
+    # snapshot taken before anyone attached a file must still restore cleanly.
     UPLOADS.mkdir(parents=True, exist_ok=True)
+    REQUEST_UPLOADS.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory() as tmp:
         staged_db = Path(tmp) / "app.db"
         counts = snapshot_db(staged_db)
-        files, total_bytes = upload_stats()
+        files, total_bytes = upload_stats(UPLOADS, REQUEST_UPLOADS)
 
         summary = {"db_rows": counts, "upload_files": files, "upload_bytes": total_bytes}
         manifest = dict(
@@ -96,6 +105,7 @@ def main() -> None:
             tar.add(manifest_path, arcname="manifest.json")
             tar.add(staged_db, arcname="storage/app.db")
             tar.add(UPLOADS, arcname="storage/uploads")
+            tar.add(REQUEST_UPLOADS, arcname="storage/request_uploads")
 
     print(json.dumps(summary))
 
