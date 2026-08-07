@@ -536,12 +536,41 @@ def record_external_start(db: Session, printer_id: int, status) -> Job:
     return job
 
 
+def _reschedule(job: Job, printed_on: date | None,
+                minutes: float | None) -> None:
+    """Move a finished print to another day and/or give it another duration (#39).
+
+    The row stores a started/ended pair, not a duration, so both edits land on
+    the same two columns: the date moves `ended_at` to that day *keeping its
+    time of day* (an observed print finished when it finished; only the day was
+    wrong), and the duration backs `started_at` off from the end. A hand-logged
+    print ends at midday by construction, so it simply stays there.
+    """
+    ended = job.ended_at
+    if ended is None:
+        # A terminal row with no end (an old adopted print, or one repaired by
+        # hand) still has to land somewhere: midday of whatever day we know of.
+        day = printed_on or (job.started_at or job.created_at).date()
+        ended = datetime.combine(day, time(hour=MANUAL_END_HOUR))
+    if printed_on is not None:
+        ended = datetime.combine(printed_on, ended.time())
+    if minutes is not None:
+        job.started_at = ended - timedelta(minutes=minutes)
+    elif job.started_at and job.ended_at:
+        # Moving the day alone carries the duration with it. A row that never
+        # had a start keeps not having one: "unknown" is not "zero minutes".
+        job.started_at = ended - (job.ended_at - job.started_at)
+    job.ended_at = ended
+
+
 def update_log(db: Session, job: Job, filament_g: float | None = None,
                note: str | None = None, clear_filament: bool = False,
                material: str | None = None, part_id: int | None = None,
                part_name: str | None = None, clear_part: bool = False,
-               quantity: int | None = None) -> Job:
-    """Edit the log-book fields of a job (#22, #35).
+               quantity: int | None = None, printer_id: int | None = None,
+               printed_on: date | None = None, minutes: float | None = None,
+               status: str | None = None) -> Job:
+    """Edit the log-book fields of a job (#22, #35, #39).
 
     Filament is the reason this exists: Bambu's LAN protocol never reports
     grams consumed, so an external print that matched no library file has no
@@ -558,9 +587,16 @@ def update_log(db: Session, job: Job, filament_g: float | None = None,
     avoid, so filing a successful print bumps a zero quantity to 1 and un-filing
     one puts the quantity back to 0.
 
-    Only a finished print can be re-filed. A queued job takes its part from the
-    file it will print, and start_job would be the thing overwriting any edit
-    made here.
+    Printer, date, duration and outcome (#39) complete the set: every column the
+    log book shows is editable here, because a back-filled print is typed from
+    memory and an adopted one can be logged against the wrong machine. What is
+    *not* editable is what the print physically was — file, plate, AMS use, the
+    name the printer reported, the source, the error code. Those are the record
+    of what happened; editing them would make the row a different print.
+
+    Only a finished print can be re-filed or rescheduled. A queued job takes its
+    part from the file it will print, start_job would be the thing overwriting
+    any edit made here, and a running print's clock belongs to the monitor.
     """
     if clear_filament:
         job.filament_g = None
@@ -574,8 +610,31 @@ def update_log(db: Session, job: Job, filament_g: float | None = None,
         job.material = material.strip()[:40] or None
 
     refiling = clear_part or part_id is not None or (part_name or "").strip()
-    if (refiling or quantity is not None) and job.status not in TERMINAL_STATES:
-        raise JobError("Only a finished print can be filed against a part")
+    rescheduling = printed_on is not None or minutes is not None
+    if ((refiling or rescheduling or quantity is not None
+         or printer_id is not None or status is not None)
+            and job.status not in TERMINAL_STATES):
+        raise JobError("Only a finished print can be edited like this")
+
+    if printer_id is not None and printer_id != job.printer_id:
+        if not db.get(Printer, printer_id):
+            raise JobError("Printer not found")
+        job.printer_id = printer_id
+    if status is not None:
+        if status not in TERMINAL_STATES:
+            raise JobError("Outcome must be success, failed or cancelled")
+        job.status = status
+        # Demoting a success un-does what it produced: the objects came off a
+        # plate that, as now recorded, never finished.
+        if status != SUCCESS:
+            job.quantity = 0
+    if rescheduling:
+        if printed_on is not None and printed_on > date.today():
+            raise JobError("That date is in the future")
+        if minutes is not None and (minutes < 0 or minutes > MAX_MANUAL_MINUTES):
+            raise JobError("Print time must be between 0 and 30 days")
+        _reschedule(job, printed_on, minutes)
+
     if quantity is not None:
         if quantity < 0 or quantity > MAX_MANUAL_QUANTITY:
             raise JobError(f"Quantity must be between 0 and {MAX_MANUAL_QUANTITY}")
@@ -589,8 +648,14 @@ def update_log(db: Session, job: Job, filament_g: float | None = None,
             # an anonymous number in the fleet total.
             job.quantity = 0
         else:
-            job.part_id = resolve_part(db, part_id, part_name).id
-            if job.status == SUCCESS and not job.quantity:
+            filed_to = resolve_part(db, part_id, part_name).id
+            # Only *newly* filing bumps the count, and only when no count was
+            # given: the full editor (#39) re-sends the unchanged part on every
+            # save, and a typed 0 has to survive that.
+            newly_filed = filed_to != job.part_id
+            job.part_id = filed_to
+            if (newly_filed and quantity is None
+                    and job.status == SUCCESS and not job.quantity):
                 job.quantity = 1
 
     db.commit()

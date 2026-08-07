@@ -34,10 +34,11 @@
 </div>
 <p class="muted" style="margin-top:0;font-size:13px">
   Every print on these machines — queued here, started from Bambu Studio, Handy
-  or the printer itself, or entered by hand with “Log past print”. Click a
-  filament figure to record it by hand, or the <strong>Part / File</strong> cell
-  to say which part a print made — an external print PrintMe couldn’t match to a
-  library file is logged as machine time only until you file it.
+  or the printer itself, or entered by hand with “Log past print”. <strong>Edit</strong>,
+  or any dashed cell, opens the whole row: part, printer, day, outcome, quantity,
+  material, filament and print time are all correctable after the fact. An
+  external print PrintMe couldn’t match to a library file is logged as machine
+  time only until you say which part it made.
 </p>
 <div class="tbl-wrap">
 <!-- `stack`: one card per print on a phone instead of a ten-column scroller. -->
@@ -94,8 +95,15 @@
     <div class="two">
       <label>Material<input id="pp-material" maxlength="40" placeholder="PLA"></label>
       <label>Filament (g)<input id="pp-filament" type="number" min="0" step="0.1"></label>
-      <label>Print time (h)<input id="pp-hours" type="number" min="0" step="0.1"></label>
     </div>
+    <!-- Minutes, whole ones (#38). It was hours to 0.1, which is a 6-minute
+         grid no print lands on, and the prefilled guess was written to two
+         decimals — a value its own step rejected, so the browser refused to
+         submit a figure the form itself had put there. `pp-dur` echoes the
+         hours back for anything long enough that minutes stop being readable. -->
+    <label>Print time (min)
+      <input id="pp-minutes" type="number" min="0" step="1" max="43200"></label>
+    <span id="pp-dur" class="muted dlg-note"></span>
     <span id="pp-guess" class="muted dlg-note"></span>
     <label>Note<input id="pp-note" maxlength="200" placeholder="optional"></label>
     <div class="dialog-actions">
@@ -106,27 +114,49 @@
   </form>
 </dialog>
 
-<!-- File an already-recorded print against a part (#35). The case this exists
-     for: the monitor adopts a print started on the printer, can't match it to a
-     library file, and stores it with no part and quantity 0 — machine time with
-     nothing produced. Whoever ran it knows what it was. -->
-<dialog id="class-dialog">
-  <form id="class-form">
-    <h2>Which part did this print make?</h2>
-    <p class="muted dlg-note" id="cl-what"></p>
-    <label>Part<select id="cl-part"></select></label>
-    <label id="cl-new-wrap" style="display:none">New part name
-      <input id="cl-part-name" maxlength="120" placeholder="e.g. Tray clip"></label>
-    <label id="cl-qty-wrap">Objects produced
-      <input id="cl-qty" type="number" min="0" step="1" value="1"></label>
-    <label class="chk" id="cl-bulk-wrap" style="display:none">
-      <input type="checkbox" id="cl-bulk"> <span id="cl-bulk-lbl"></span>
+<!-- Edit a recorded print (#35, #39). It began as "which part did this make?",
+     for the print the monitor adopts, can't match to a library file, and stores
+     with no part and quantity 0 — machine time with nothing produced. It now
+     edits every column the log book shows, because a back-filled print is typed
+     from memory and an adopted one can land on the wrong machine. What it will
+     not edit is what the print physically was — file, plate, AMS, the name the
+     printer reported — since changing those makes it a different print. -->
+<dialog id="edit-dialog">
+  <form id="edit-form">
+    <h2>Edit this print</h2>
+    <p class="muted dlg-note" id="ed-what"></p>
+    <div class="two">
+      <label>Date printed<input id="ed-date" type="date" required></label>
+      <label>Printer<select id="ed-printer"></select></label>
+    </div>
+    <label>Part<select id="ed-part"></select></label>
+    <label id="ed-new-wrap" style="display:none">New part name
+      <input id="ed-part-name" maxlength="120" placeholder="e.g. Tray clip"></label>
+    <div class="two">
+      <label>Outcome<select id="ed-status">
+        <option value="success">Success</option>
+        <option value="failed">Failed</option>
+        <option value="cancelled">Cancelled</option>
+      </select></label>
+      <label id="ed-qty-wrap">Objects produced
+        <input id="ed-qty" type="number" min="0" step="1" value="1"></label>
+    </div>
+    <div class="two">
+      <label>Material<input id="ed-material" maxlength="40" placeholder="PLA"></label>
+      <label>Filament (g)<input id="ed-filament" type="number" min="0" step="0.1"></label>
+    </div>
+    <label>Print time (min)
+      <input id="ed-minutes" type="number" min="0" step="1" max="43200"></label>
+    <span id="ed-dur" class="muted dlg-note"></span>
+    <label>Note<input id="ed-note" maxlength="200" placeholder="optional"></label>
+    <label class="chk" id="ed-bulk-wrap" style="display:none">
+      <input type="checkbox" id="ed-bulk"> <span id="ed-bulk-lbl"></span>
     </label>
     <div class="dialog-actions">
-      <button type="button" id="cl-cancel" class="btn ghost">Cancel</button>
-      <button class="btn" id="cl-save">Save</button>
+      <button type="button" id="ed-cancel" class="btn ghost">Cancel</button>
+      <button class="btn" id="ed-save">Save</button>
     </div>
-    <div id="cl-error" class="alert-error" style="display:none"></div>
+    <div id="ed-error" class="alert-error" style="display:none"></div>
   </form>
 </dialog>
 
@@ -147,15 +177,20 @@
 .qrow{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border)}
 .qrow .idx{color:var(--muted);width:22px}
 .qrow .lbl{flex:1}
-/* An editable log-book cell: reads as text, offers itself when you go near it. */
-.btn.sm.fil,.btn.sm.part-btn{background:transparent;color:var(--text);border:1px dashed var(--border);font-weight:400}
-.btn.sm.fil:hover,.btn.sm.part-btn:hover{border-style:solid;border-color:var(--accent)}
+/* An editable log-book cell: reads as text, offers itself when you go near it.
+   Every one of them opens the same row editor (#39). */
+.btn.sm.edit-btn{background:transparent;color:var(--text);border:1px dashed var(--border);font-weight:400}
+.btn.sm.edit-btn:hover{border-style:solid;border-color:var(--accent)}
+.btn.sm.edit-btn.row-edit{color:var(--muted);font-size:11px}
 .btn.sm.fil.edited{border-style:solid;color:#fde047;border-color:#eab308}
 /* Long file names wrap rather than widening the column (#34). */
 .btn.sm.part-btn{text-align:left;max-width:340px;overflow-wrap:anywhere}
 /* Nothing filed against a part yet — this print counts for no production (#35). */
 .btn.sm.part-btn.unfiled{color:var(--muted);border-color:#eab308}
-#class-dialog{width:420px}
+#edit-dialog{width:460px}
+/* Three number boxes that hold two digits each — they don't need the 130px a
+   field row assumes, and at that basis they'd wrap to 2+1 for no reason. */
+#add-dialog .two label{flex-basis:80px}
 .ams-warn{margin-left:8px;font-size:11px;padding:1px 7px;border-radius:999px;white-space:nowrap;cursor:help;background:rgba(234,179,8,.15);color:#fde047;border:1px solid #eab308}
 
 @media (max-width:640px){
@@ -284,22 +319,28 @@ function renderHistory(){
       <td data-label="When">${fmtDate(j.ended_at)}</td>
       <td data-label="Printer">${esc(j.printer_name||j.printer_id||'—')}</td>
       <td data-label="Part / File">${CAN_OPERATE
-            ? `<button class="btn sm ghost part-btn ${j.part_id?'':'unfiled'}" data-id="${j.id}"
+            ? `<button class="btn sm ghost part-btn edit-btn ${j.part_id?'':'unfiled'}" data-id="${j.id}"
                  title="${j.part_id?'Filed under this part — click to change it':'Not filed against any part, so it counts no production — click to say what it made'}">${jobLabel(j)}</button>`
             : jobLabel(j)}</td>
       <td data-label="Source"><span class="badge ${SRC_CLASS[sc]||''}" title="${SRC_TITLE[sc]||''}">${esc(sc)}</span></td>
       <td data-label="Qty">${j.quantity||'—'}</td>
       <td data-label="Material">${j.material_label?`<span class="mat">${esc(j.material_label)}</span>`:'<span class="muted">—</span>'}</td>
       <td data-label="Filament">${CAN_OPERATE
-            ? `<button class="btn sm ghost fil ${j.filament_g!=null?'edited':''}" data-id="${j.id}"
+            ? `<button class="btn sm ghost fil edit-btn ${j.filament_g!=null?'edited':''}" data-id="${j.id}"
                  title="${j.filament_g!=null?'Entered by hand — click to change':'Click to record the filament used'}">${fmtG(j.filament_used_g)}</button>`
             : fmtG(j.filament_used_g)}</td>
-      <td data-label="Time" class="muted">${fmtDur(j.duration_s)}</td>
+      <td data-label="Time">${CAN_OPERATE
+            ? `<button class="btn sm ghost edit-btn" data-id="${j.id}"
+                 title="Wall-clock time this print ran — click to correct it">${fmtDur(j.duration_s)}</button>`
+            : `<span class="muted">${fmtDur(j.duration_s)}</span>`}</td>
       <td data-label="Status"><span class="badge ${esc(j.status)}">${esc(j.status)}</span></td>
-      <td data-label="Detail" class="muted">${detailFor(j)}</td></tr>`);
+      <td data-label="Detail" class="muted">${detailFor(j)}${CAN_OPERATE
+            ? ` <button class="btn sm ghost edit-btn row-edit" data-id="${j.id}"
+                  title="Edit every field of this log entry">Edit</button>` : ''}</td></tr>`);
   }
-  hb.querySelectorAll('.fil').forEach(b=>b.onclick=()=>editFilament(+b.dataset.id));
-  hb.querySelectorAll('.part-btn').forEach(b=>b.onclick=()=>classify(+b.dataset.id));
+  // Every affordance opens the same editor — which cell you reach for only says
+  // which figure looked wrong (#39).
+  hb.querySelectorAll('.edit-btn').forEach(b=>b.onclick=()=>editPrint(+b.dataset.id));
 }
 
 // An unmatched external print has no part or file — fall back to whatever name
@@ -317,17 +358,6 @@ function detailFor(j){
   if(j.note) return esc(j.note);
   if(j.status==='success') return j.quantity?'+'+j.quantity+' to part':'not counted as parts';
   return '';
-}
-async function editFilament(id){
-  const j=jobs.find(x=>x.id===id); if(!j)return;
-  const cur=j.filament_g!=null?j.filament_g:(j.filament_used_g??'');
-  const v=prompt('Filament used for this print, in grams (blank = use the file\'s figure):',cur);
-  if(v===null)return;
-  const body=v.trim()===''?{clear_filament:true}:{filament_g:parseFloat(v)};
-  if(body.filament_g!==undefined&&isNaN(body.filament_g)){alert('Enter a number of grams.');return;}
-  try{ await api(`/api/jobs/${id}`,{method:'PATCH',body:JSON.stringify(body)}); }
-  catch(e){ alert(e.message); }
-  loadAll();
 }
 document.getElementById('src-filter').onchange=renderHistory;
 
@@ -438,7 +468,8 @@ if (pastBtn) pastBtn.onclick=async()=>{
   ppEl('pp-date').max=ppEl('pp-date').value;
   ppEl('pp-qty').value=1; ppEl('pp-status').value='success';
   ppEl('pp-part-name').value=''; ppEl('pp-note').value='';
-  ['pp-material','pp-filament','pp-hours'].forEach(id=>ppEl(id).value='');
+  ['pp-material','pp-filament','pp-minutes'].forEach(id=>ppEl(id).value='');
+  ppDur();
   ppTouched.clear();
   ppEl('pp-error').style.display='none';
   if(!printers.length){ ppShowError('Add a printer first — a past print is logged against one.'); }
@@ -447,8 +478,17 @@ if (pastBtn) pastBtn.onclick=async()=>{
   pdlg.showModal();
 };
 ppEl('pp-cancel').onclick=()=>pdlg.close();
-['pp-material','pp-filament','pp-hours'].forEach(id=>
+['pp-material','pp-filament','pp-minutes'].forEach(id=>
   ppEl(id).addEventListener('input',()=>ppTouched.add(id)));
+
+// A blank number field means "not given", not zero — every one of these is
+// optional and the server fills it in.
+const ppNum=id=>{ const v=ppEl(id).value.trim(); return v===''?null:parseFloat(v); };
+// "135" means nothing at a glance; "2h 15m" does. Shown next to the box rather
+// than instead of it, so what gets typed is still plainly minutes.
+const durHint=m=>(m==null||m<60)?'':`= ${fmtDur(m*60)}`;
+function ppDur(){ ppEl('pp-dur').textContent=durHint(ppNum('pp-minutes')); }
+ppEl('pp-minutes').addEventListener('input',ppDur);
 
 function ppSyncNewPart(){
   const isNew=ppEl('pp-part').value===NEW_PART;
@@ -472,7 +512,10 @@ async function ppGuess(){
   catch{ hint.textContent=''; return; }
   if(!ppTouched.has('pp-material')) ppEl('pp-material').value=g.material??'';
   if(!ppTouched.has('pp-filament')) ppEl('pp-filament').value=g.filament_g??'';
-  if(!ppTouched.has('pp-hours')) ppEl('pp-hours').value=g.minutes!=null?(g.minutes/60).toFixed(2):'';
+  // Whole minutes: the guess comes back to a tenth, which the box's own step
+  // would then reject (#38).
+  if(!ppTouched.has('pp-minutes')) ppEl('pp-minutes').value=g.minutes!=null?Math.round(g.minutes):'';
+  ppDur();
   hint.textContent=g.source_file
     ? `Estimated from ${g.source_file}, scaled to this quantity — edit anything that's wrong.`
     : 'No sliced file for this part, so nothing to estimate from — fill in what you know.';
@@ -487,18 +530,14 @@ function ppShowError(msg){
 ppEl('past-form').addEventListener('submit',async e=>{
   e.preventDefault();
   const isNew=ppEl('pp-part').value===NEW_PART;
-  const num=id=>{ const v=ppEl(id).value.trim(); return v===''?null:parseFloat(v); };
-  const hours=num('pp-hours');
   const body={
     printer_id:+ppEl('pp-printer').value,
     printed_on:ppEl('pp-date').value,
     quantity:+ppEl('pp-qty').value,
     part_id:isNew?null:+ppEl('pp-part').value,
     part_name:isNew?ppEl('pp-part-name').value:null,
-    filament_g:num('pp-filament'),
-    // Entered in hours because that's how anyone remembers a print; the API
-    // stores minutes.
-    minutes:hours==null?null:Math.round(hours*60*10)/10,
+    filament_g:ppNum('pp-filament'),
+    minutes:ppNum('pp-minutes'),
     material:ppEl('pp-material').value.trim()||null,
     status:ppEl('pp-status').value,
     note:ppEl('pp-note').value.trim()||null,
@@ -511,105 +550,150 @@ ppEl('past-form').addEventListener('submit',async e=>{
   loadAll();
 });
 
-// --- File a recorded print against a part (#35) ----------------------------
-// "Log past print" writes a new row; this classifies one that already exists.
-// The row that needs it is the external print the monitor adopted but couldn't
-// match to a library file: it lands with no part and quantity 0, so it shows up
-// as machine hours and contributes nothing to parts produced until someone says
-// what came off the plate. The part list, the create-on-a-new-name rule and the
-// case-insensitive match are all the same ones the back-fill form uses.
+// --- Edit a recorded print (#35, #39) ---------------------------------------
+// "Log past print" writes a new row; this edits one that already exists. It
+// started as the part picker for the external print the monitor adopted but
+// couldn't match to a library file — it lands with no part and quantity 0, so
+// it shows up as machine hours and contributes nothing until someone says what
+// came off the plate — and now covers every field on the row. The part list,
+// the create-on-a-new-name rule and the case-insensitive match are the same
+// ones the back-fill form uses; so are the units, minutes throughout.
 const NO_PART='__none__';
-const cdlg=ppEl('class-dialog');
-let clJob=null;
+const edlg=ppEl('edit-dialog');
+let edJob=null;
 
 // The other prints that would be filed the same way: same name off the printer,
 // still unfiled, already finished. A weekly external print of the same thing is
 // exactly why this is offered — filing thirty of them one at a time is the chore.
-const clKey=j=>String(j.file_name||j.remote_name||'').trim().toLowerCase();
-function clSiblings(j){
-  const k=clKey(j);
+const edKey=j=>String(j.file_name||j.remote_name||'').trim().toLowerCase();
+function edSiblings(j){
+  const k=edKey(j);
   if(!k) return [];
-  return jobs.filter(x=>x.id!==j.id && x.part_id==null && clKey(x)===k
+  return jobs.filter(x=>x.id!==j.id && x.part_id==null && edKey(x)===k
                         && ['success','failed','cancelled'].includes(x.status));
 }
 
-async function classify(id){
+// A local YYYY-MM-DD for the date box — toISOString() would shift to UTC and
+// can show yesterday, the same trap the back-fill form avoids.
+const dayOf=s=>{ const d=s?new Date(s):new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
+
+async function editPrint(id){
   const j=jobs.find(x=>x.id===id); if(!j) return;
-  clJob=j;
+  edJob=j;
   try{ parts=await api('/api/parts'); }
   catch(e){ alert('Could not load parts: '+e.message); return; }
-  ppEl('cl-part').innerHTML=`<option value="${NO_PART}">— no part —</option>`
+  ppEl('ed-part').innerHTML=`<option value="${NO_PART}">— no part —</option>`
     +parts.map(p=>`<option value="${p.id}"${p.id===j.part_id?' selected':''}>${esc(p.name)}${p.number?' ('+esc(p.number)+')':''}</option>`).join('')
     +`<option value="${NEW_PART}">+ New part…</option>`;
-  ppEl('cl-what').textContent=`${j.file_name||j.remote_name||'This print'} — `
-    +`${j.printer_name||'unknown printer'}, ${fmtDate(j.ended_at)} (${j.status}).`;
-  ppEl('cl-qty').value=j.quantity||1;
-  ppEl('cl-part-name').value='';
-  ppEl('cl-error').style.display='none';
-  const sibs=clSiblings(j);
-  ppEl('cl-bulk').checked=false;
-  ppEl('cl-bulk-lbl').textContent=sibs.length
+  // A job with no printer (a cancelled backlog entry) keeps that option, so
+  // saving an unrelated edit can't quietly attribute it to a machine.
+  ppEl('ed-printer').innerHTML=(j.printer_id?'':'<option value="">— unassigned —</option>')
+    +printers.map(p=>
+      `<option value="${p.id}"${p.id===j.printer_id?' selected':''}>${esc(p.name)}</option>`).join('');
+  // What this row *is*, in the terms that aren't editable — so it's obvious
+  // which print is being edited without repeating the fields below it.
+  ppEl('ed-what').textContent=`${j.file_name||j.remote_name||'This print'} — `
+    +`logged ${j.source||'queue'}${j.file_name?'':', unmatched'}.`;
+  ppEl('ed-date').value=dayOf(j.ended_at||j.created_at);
+  ppEl('ed-date').max=dayOf(null);
+  ppEl('ed-status').value=j.status;
+  ppEl('ed-qty').value=j.quantity||0;
+  ppEl('ed-part-name').value='';
+  // The raw overrides, not the display labels: what's shown has to be what gets
+  // sent back, or saving would freeze an inherited figure onto the row.
+  ppEl('ed-material').value=j.material||'';
+  ppEl('ed-filament').value=j.filament_g!=null?j.filament_g:'';
+  ppEl('ed-minutes').value=j.duration_s!=null?Math.round(j.duration_s/60):'';
+  ppEl('ed-note').value=j.note||'';
+  ppEl('ed-error').style.display='none';
+  const sibs=edSiblings(j);
+  ppEl('ed-bulk').checked=false;
+  ppEl('ed-bulk-lbl').textContent=sibs.length
     ? `Also file the ${sibs.length} other unfiled print${sibs.length===1?'':'s'} `
       +`of “${j.file_name||j.remote_name}” the same way`
     : '';
-  clSync();
-  cdlg.showModal();
+  edSync();
+  edlg.showModal();
 }
 
-function clSync(){
-  const v=ppEl('cl-part').value, isNone=v===NO_PART, isNew=v===NEW_PART;
-  ppEl('cl-new-wrap').style.display=isNew?'':'none';
-  ppEl('cl-part-name').required=isNew;
+function edSync(){
+  const v=ppEl('ed-part').value, isNone=v===NO_PART, isNew=v===NEW_PART;
+  ppEl('ed-new-wrap').style.display=isNew?'':'none';
+  ppEl('ed-part-name').required=isNew;
   // Un-filing clears the count too — the part and what it produced move
   // together — so there's nothing to ask for.
-  ppEl('cl-qty-wrap').style.display=isNone?'none':'';
-  ppEl('cl-bulk-wrap').style.display=(!isNone&&ppEl('cl-bulk-lbl').textContent)?'':'none';
+  ppEl('ed-qty-wrap').style.display=isNone?'none':'';
+  ppEl('ed-bulk-wrap').style.display=(!isNone&&ppEl('ed-bulk-lbl').textContent)?'':'none';
   // A failed or cancelled print produced nothing however many objects were on
   // the plate. The server enforces that; this stops the box claiming otherwise.
-  const made=clJob&&clJob.status==='success';
-  ppEl('cl-qty').disabled=!made;
-  if(!made) ppEl('cl-qty').value=0;
+  // It follows the *outcome box*, not the stored status, so switching a print
+  // to failed shows the zero it is about to be given.
+  const made=ppEl('ed-status').value==='success';
+  ppEl('ed-qty').disabled=!made;
+  if(!made) ppEl('ed-qty').value=0;
+  ppEl('ed-dur').textContent=durHint(edNum('ed-minutes'));
 }
-ppEl('cl-part').onchange=clSync;
-ppEl('cl-cancel').onclick=()=>cdlg.close();
+const edNum=id=>{ const v=ppEl(id).value.trim(); return v===''?null:parseFloat(v); };
+ppEl('ed-part').onchange=edSync;
+ppEl('ed-status').onchange=edSync;
+ppEl('ed-minutes').addEventListener('input',edSync);
+ppEl('ed-cancel').onclick=()=>edlg.close();
 
-function clShowError(msg){
-  const e=ppEl('cl-error'); e.textContent=msg; e.style.display='block';
+function edShowError(msg){
+  const e=ppEl('ed-error'); e.textContent=msg; e.style.display='block';
 }
 
-ppEl('class-form').addEventListener('submit',async e=>{
+ppEl('edit-form').addEventListener('submit',async e=>{
   e.preventDefault();
-  if(!clJob) return;
-  const v=ppEl('cl-part').value, isNone=v===NO_PART, isNew=v===NEW_PART;
-  const name=ppEl('cl-part-name').value.trim();
-  if(isNew&&!name){ clShowError('Give the new part a name.'); return; }
-  const body=isNone
+  if(!edJob) return;
+  const v=ppEl('ed-part').value, isNone=v===NO_PART, isNew=v===NEW_PART;
+  const name=ppEl('ed-part-name').value.trim();
+  if(isNew&&!name){ edShowError('Give the new part a name.'); return; }
+  // The part half of the edit, and the only half a sibling gets: "the other N
+  // the same way" means the same *part*, not this print's day or duration.
+  const filing=isNone
     ? {clear_part:true}
     : {part_id:isNew?null:+v, part_name:isNew?name:null,
-       quantity:Math.max(0,parseInt(ppEl('cl-qty').value,10)||0)};
-  const ids=[clJob.id];
-  // The bulk pass sends the same payload again: a new name resolves to the part
+       quantity:Math.max(0,parseInt(ppEl('ed-qty').value,10)||0)};
+  const mins=edNum('ed-minutes');
+  const fil=edNum('ed-filament');
+  const body={...filing,
+    printer_id:+ppEl('ed-printer').value||null,
+    printed_on:ppEl('ed-date').value||null,
+    status:ppEl('ed-status').value,
+    // Blank means "no figure of our own" — back to whatever the file says —
+    // rather than zero grams, which is a claim about the print.
+    ...(fil==null?{clear_filament:true}:{filament_g:fil}),
+    // "" clears these; leaving minutes out leaves the clock alone.
+    material:ppEl('ed-material').value.trim(),
+    note:ppEl('ed-note').value.trim(),
+    ...(mins==null?{}:{minutes:mins})};
+  // The bulk pass sends the part payload again: a new name resolves to the part
   // the first call created (the lookup is case-insensitive), so this cannot
   // leave one part per print behind.
-  if(ppEl('cl-bulk').checked) ids.push(...clSiblings(clJob).map(x=>x.id));
-  ppEl('cl-error').style.display='none';
-  ppEl('cl-save').disabled=true;
+  const sibs=ppEl('ed-bulk').checked?edSiblings(edJob).map(x=>x.id):[];
+  ppEl('ed-error').style.display='none';
+  ppEl('ed-save').disabled=true;
   let done=0;
   try{
-    for(const id of ids){
-      await api(`/api/jobs/${id}`,{method:'PATCH',body:JSON.stringify(body)});
+    await api(`/api/jobs/${edJob.id}`,{method:'PATCH',body:JSON.stringify(body)});
+    done++;
+    for(const id of sibs){
+      await api(`/api/jobs/${id}`,{method:'PATCH',body:JSON.stringify(filing)});
       done++;
     }
   }catch(ex){
     // Say how far it got: a half-applied bulk pass is worth knowing about, and
     // re-running it only touches what's still unfiled.
-    clShowError(done?`Filed ${done} of ${ids.length}, then: ${ex.message}`:ex.message);
-    ppEl('cl-save').disabled=false;
+    const total=1+sibs.length;
+    edShowError(done?`Saved ${done} of ${total}, then: ${ex.message}`:ex.message);
+    ppEl('ed-save').disabled=false;
     loadAll();
     return;
   }
-  ppEl('cl-save').disabled=false;
-  cdlg.close();
+  ppEl('ed-save').disabled=false;
+  edlg.close();
   loadAll();
 });
 

@@ -97,11 +97,14 @@ class AssignRequest(BaseModel):
 
 
 class JobLogUpdate(BaseModel):
-    """Log-book edits to a recorded print (#22).
+    """Log-book edits to a recorded print (#22, #35, #39).
 
     Bambu's LAN protocol never reports grams consumed, so an external print
     that matched no library file has no weight until it's entered by hand.
     `clear_filament` drops the override and goes back to the file's figure.
+
+    Every field is optional and only what is sent is touched, so the same model
+    serves a one-cell tweak and the full row editor.
     """
     filament_g: float | None = None
     note: str | None = None
@@ -120,3 +123,10 @@ class JobLogUpdate(BaseModel):
     # part because filing a print that still says "0 objects" would classify it
     # without making it count for anything.
     quantity: int | None = None
+    # The rest of the row (#39). A hand-logged print is typed from memory and an
+    # adopted one can land on the wrong machine, so which printer, which day, how
+    # long it ran and how it ended are all correctable after the fact.
+    printer_id: int | None = None
+    printed_on: date | None = None     # moves ended_at to this day, keeping the time
+    minutes: float | None = None       # wall-clock print time; backs started_at off
+    status: str | None = None          # 'success', 'failed' or 'cancelled'

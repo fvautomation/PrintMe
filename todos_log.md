@@ -68,6 +68,17 @@ decision" as a one-liner.
 
 ---
 
+## Numbering note (2026-08-07)
+
+Two items were filed into `todos.md` as **#37** and **#38** against a counter
+that still read 37, but **#37** was already taken by the H2S storage item above
+and is referenced from shipped code (`printers/ftp_client.py`,
+`tests/test_ftp_storage_errors.py`, `docs/bambu-lan-protocol.md`). Code-referenced
+numbers win, as before, so the print-time fix is **#38**, the fully editable log
+book is **#39**, and the counter is 40.
+
+---
+
 ## Numbering note (merge, 2026-08-06)
 
 Two branches independently claimed **#24–#31** while working in parallel: the
@@ -152,6 +163,18 @@ actually hurting.
   part leaves it where it is, because re-filing it just because the uploader was
   browsing another folder would reorganize the tree behind their back. The tree
   drag and the parts dialog are how a part gets moved.
+- **The row editor won't touch what the print physically *was*** (#39) — file,
+  plate, AMS use, the name the printer reported, the source and the error code
+  stay read-only. Everything else on the row (part, quantity, printer, day,
+  duration, outcome, material, filament, note) is editable, because those are
+  judgements about a print; changing the first set would make the row a
+  different print rather than a corrected one.
+- **A queued or running print is still not editable** (#39). Its clock and its
+  outcome belong to the JobMonitor until it finishes, and `start_job` would
+  overwrite a part edit anyway — the same rule #35 set for re-filing.
+- **"The other N the same way" still files only the *part*** (#39). The bulk
+  checkbox sends the part/quantity half of the edit to the siblings, never this
+  print's day, printer or duration — those are facts about one print.
 - **Filing "the other N the same way" is a client-side loop, not a bulk endpoint**
   (#35). It PATCHes each job in turn and reports how far it got; the matching rule
   (same printer-reported name, still unfiled) is a UI convenience, and putting it in

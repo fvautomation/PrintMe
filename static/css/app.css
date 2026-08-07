@@ -84,6 +84,9 @@ h1 { font-size: 22px; margin: 0 0 4px; }
 select, textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="file"]) {
   background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
   border-radius: 6px; padding: 7px; font: inherit;
+  /* A control's default intrinsic width (a date input's is wide) would push a
+     narrow column open and spill out of it; let it take the column instead. */
+  min-width: 0; max-width: 100%;
 }
 
 /* ---- Tables -------------------------------------------------------------- */
@@ -130,8 +133,11 @@ dialog::backdrop { background: #000a; }
 dialog h2 { margin: 0; }
 dialog form { display: flex; flex-direction: column; gap: 12px; }
 dialog label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--muted); }
-dialog .two { display: flex; gap: 10px; }
-dialog .two label { flex: 1; }
+/* A field row. It wraps and its fields may shrink: a third field in a `.two`
+   used to be squeezed past the dialog edge and clipped, because a flex item's
+   default min-width is its content and nothing was allowed to give (#38). */
+dialog .two { display: flex; gap: 10px; flex-wrap: wrap; }
+dialog .two label { flex: 1 1 130px; min-width: 0; }
 dialog .chk { flex-direction: row; align-items: center; gap: 6px; }
 .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; }
 
@@ -186,7 +192,8 @@ dialog .chk { flex-direction: row; align-items: center; gap: 6px; }
   /* iOS zooms the page whenever a focused input is under 16px. */
   dialog { width: calc(100vw - 24px); padding: 18px; }
   dialog input, dialog select, dialog textarea { font-size: 16px; padding: 10px; }
-  dialog .two { flex-wrap: wrap; }
+  /* One field per line rather than two 130px stubs. */
+  dialog .two label { flex-basis: 100%; }
   .dialog-actions { flex-direction: column-reverse; }
   .dialog-actions .btn { width: 100%; padding: 12px; }
 }

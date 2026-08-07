@@ -145,8 +145,9 @@ def api_manual_guess(part_id: int, quantity: int = 1,
 @router.patch("/api/jobs/{job_id}", response_model=JobRead,
               dependencies=[Depends(require_operator)])
 def api_update_log(job_id: int, req: JobLogUpdate, db: Session = Depends(get_db)):
-    """Edit a print's log-book fields — filament, material, note (#22), and the
-    part/quantity a finished print is credited to (#35)."""
+    """Edit a print's log-book fields — filament, material, note (#22), the
+    part/quantity a finished print is credited to (#35), and the printer, date,
+    duration and outcome (#39)."""
     job = service.get(db, job_id)
     if not job:
         raise HTTPException(404, "Job not found")
@@ -158,7 +159,11 @@ def api_update_log(job_id: int, req: JobLogUpdate, db: Session = Depends(get_db)
                                  part_id=req.part_id,
                                  part_name=req.part_name,
                                  clear_part=req.clear_part,
-                                 quantity=req.quantity)
+                                 quantity=req.quantity,
+                                 printer_id=req.printer_id,
+                                 printed_on=req.printed_on,
+                                 minutes=req.minutes,
+                                 status=req.status)
     except JobError as exc:
         raise HTTPException(400, str(exc))
     return _enrich(db, job)
