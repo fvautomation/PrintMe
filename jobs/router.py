@@ -40,10 +40,16 @@ def _enrich(db: Session, job: Job, status=_UNSET) -> JobRead:
     # and the totals can never disagree. None = unknown, not "zero grams".
     grams = effective_filament_g(job, pf)
     out.filament_used_g = round(grams, 1) if grams else None
+    # What one run of this job's plate is expected to cost (#44). The queue shows
+    # it so print order can be chosen on time and filament instead of on names.
+    est = service.plate_estimate(pf, job.plate)
+    out.estimated_time_s = est.time_s
+    out.estimated_filament_g = round(est.weight_g, 1) if est.weight_g else None
     # What to *show* as the filament type: the hand-entered one if there is one
-    # (#31), else whatever the print's own file was sliced in, else the part's.
+    # (#31), else whatever the print's own plate was sliced in, else the part's.
     # `material` stays the raw override so the edit round-trip is unambiguous.
-    mats = (pf.materials if pf else None) or (part.materials if part else None)
+    mats = est.materials or (part.materials if part else [])
+    out.materials = mats
     out.material_label = job.material or (mats[0] if mats else None)
     if job.started_at and job.ended_at:
         out.duration_s = max(0, int((job.ended_at - job.started_at).total_seconds()))

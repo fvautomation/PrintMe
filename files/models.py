@@ -16,7 +16,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from core.database import Base
-from files.threemf import materials_of
+from files.threemf import materials_of, plate_of
 
 
 class PartFolder(Base):
@@ -129,13 +129,34 @@ class PrintFile(Base):
     part: Mapped["Part | None"] = relationship(back_populates="files")
 
     @property
-    def materials(self) -> list[str]:
-        """Filament types the selected plate prints in. Empty for an unverified
-        file (nothing was parsed out of it)."""
+    def _plates(self) -> list[dict]:
         if not self.plates_json:
             return []
         try:
-            plates = json.loads(self.plates_json)
+            return json.loads(self.plates_json)
         except ValueError:
             return []
-        return materials_of(plates, self.selected_plate)
+
+    @property
+    def materials(self) -> list[str]:
+        """Filament types the selected plate prints in. Empty for an unverified
+        file (nothing was parsed out of it)."""
+        return materials_of(self._plates, self.selected_plate)
+
+    @property
+    def plate_time_s(self) -> int | None:
+        """Slice estimate for one run of the *selected* plate (#44/#48).
+
+        `total_time_s` is the sum over every plate in the export, which is not
+        what queueing this file costs: a two-plate project prints one plate per
+        job. Anything deciding how much machine time a queue or an approval will
+        take reads this, not the total. None when nothing was parsed.
+        """
+        plate = plate_of(self._plates, self.selected_plate)
+        return (plate.get("prediction_s") or None) if plate else None
+
+    @property
+    def plate_weight_g(self) -> float | None:
+        """Filament one run of the selected plate uses. See `plate_time_s`."""
+        plate = plate_of(self._plates, self.selected_plate)
+        return (plate.get("weight_g") or None) if plate else None

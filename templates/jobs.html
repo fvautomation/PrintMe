@@ -15,7 +15,8 @@
 <div id="load-error" class="alert-error" style="display:none"></div>
 
 <section id="backlog-section" style="display:none">
-  <h2 style="margin-top:6px">General queue <span class="muted" style="font-size:13px">— unassigned: pull it onto a printer, or send it back here from one</span></h2>
+  <h2 style="margin-top:6px">General queue <span class="muted" style="font-size:13px">— unassigned: pull it onto a printer, or send it back here from one</span>
+    <span id="backlog-sum" class="muted qsum"></span></h2>
   <div id="backlog" class="pq"></div>
 </section>
 
@@ -177,6 +178,12 @@
 .qrow{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border)}
 .qrow .idx{color:var(--muted);width:22px}
 .qrow .lbl{flex:1}
+/* What this print costs, next to the name it belongs to (#44): print order is
+   chosen on time and filament, and reading it off the Files page meant leaving
+   the queue. Inline in the label so the phone layout needs no extra rule. */
+.qmeta{display:inline-flex;align-items:center;gap:6px;margin-left:8px;font-size:12px;color:var(--muted);white-space:nowrap}
+.qmeta .mat{font-size:10px;padding:1px 6px}
+.qsum{font-size:12px;font-weight:400}
 /* "Move to…" is a jump between queues, not the row's main verb — it stays
    narrow so Start keeps its weight (#43). */
 .qrow .move-sel{max-width:150px}
@@ -252,6 +259,7 @@ function render(){
     el.innerHTML=`<div class="pq-head">
         <span class="dot ${s.online?'online':''}"></span>
         <h3>${esc(p.name)}</h3><span class="muted">${esc(s.online?(s.gcode_state||''):'offline')}</span>
+        <span class="muted qsum">${queueSummary(queue)}</span>
         <span class="spacer"></span>
         ${CAN_OPERATE ? `<button class="btn sm start-next" ${(queue.length&&!active&&s.online)?'':'disabled'}>▶ Start next</button>` : ''}
       </div>`;
@@ -277,7 +285,7 @@ function render(){
       const miss=(j.ams_missing&&j.ams_missing.length)
         ? `<span class="ams-warn" title="Not loaded in any AMS tray: ${esc(j.ams_missing.join(', '))}">⚠ AMS</span>` : '';
       r.innerHTML=`<span class="idx">${i+1}</span>
-        <span class="lbl">${j.part_name?esc(j.part_name)+' — ':''}${esc(j.file_name)} <span class="muted">×${esc(j.quantity)}, plate ${esc(j.plate)}</span>${miss}</span>
+        <span class="lbl">${j.part_name?esc(j.part_name)+' — ':''}${esc(j.file_name)} <span class="muted">×${esc(j.quantity)}, plate ${esc(j.plate)}</span>${miss}<span class="qmeta">${jobMeta(j)}</span></span>
         ${CAN_OPERATE ? `
         <button class="btn sm ghost up" data-id="${esc(j.id)}" ${i===0?'disabled':''}>▲</button>
         <button class="btn sm ghost down" data-id="${esc(j.id)}" ${i===queue.length-1?'disabled':''}>▼</button>
@@ -369,6 +377,31 @@ function renderHistory(){
 // the printer reported for the task. Escaped: part names are typed in by hand
 // (#31) and remote_name comes off the wire from the printer.
 const jobLabel=j=>esc((j.part_name?j.part_name+' — ':'')+(j.file_name||j.remote_name||'—'));
+// Filament chips. The types come out of the 3mf, so they're escaped like any
+// other file-supplied string; a multi-material plate shows every one it needs.
+const matHtml=ms=>(ms||[]).map(m=>`<span class="mat">${esc(m)}</span>`).join(' ');
+
+// What a queued print costs: the slicer's estimate for *its* plate, plus the
+// filament it needs loaded (#44). Ordering a queue well is a question about time
+// and spools, and the answer used to live one page away on Files.
+function jobMeta(j){
+  const est=j.estimated_time_s
+    ? `<span title="Slicer estimate for plate ${esc(j.plate)}${j.estimated_filament_g
+         ? ' — about '+fmtG(j.estimated_filament_g)+' of filament' : ''}">⏱ ${fmtDur(j.estimated_time_s)}</span>`
+    : '<span title="No slice data for this plate, so there is nothing to estimate from">⏱ —</span>';
+  return est+' '+matHtml(j.materials);
+}
+
+// A queue's total print time. Jobs whose file was never sliced have no estimate,
+// so the total is a floor and says so with a '+' rather than under-reporting.
+function queueSummary(queue){
+  if(!queue.length) return '';
+  const known=queue.filter(j=>j.estimated_time_s);
+  const label=`${queue.length} queued`;
+  if(!known.length) return label;
+  const total=known.reduce((a,j)=>a+j.estimated_time_s,0);
+  return `${label} · ${fmtDur(total)}${known.length<queue.length?'+':''}`;
+}
 const fmtG=g=>g==null?'—':(g>=1000?(g/1000).toFixed(2)+' kg':g.toFixed(0)+' g');
 function fmtDur(s){
   if(!s) return '—';
@@ -390,12 +423,13 @@ function renderBacklog(){
                   .sort((a,b)=>a.position-b.position);
   if(!items.length){ section.style.display='none'; bk.innerHTML=''; return; }
   section.style.display='';
+  document.getElementById('backlog-sum').textContent=queueSummary(items);
   bk.innerHTML='';
   const opts=printers.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   items.forEach((j,i)=>{
     const r=document.createElement('div'); r.className='qrow';
     r.innerHTML=`<span class="idx">${i+1}</span>
-      <span class="lbl">${j.part_name?esc(j.part_name)+' — ':''}${esc(j.file_name)} <span class="muted">×${esc(j.quantity)}, plate ${esc(j.plate)}</span></span>
+      <span class="lbl">${j.part_name?esc(j.part_name)+' — ':''}${esc(j.file_name)} <span class="muted">×${esc(j.quantity)}, plate ${esc(j.plate)}</span><span class="qmeta">${jobMeta(j)}</span></span>
       ${CAN_OPERATE ? `
       <select class="assign-sel" data-id="${esc(j.id)}" ${printers.length?'':'disabled'}>
         <option value="">Assign to…</option>${opts}

@@ -59,7 +59,10 @@ adds up to that printer's figures above.</p>
 </div>
 
 <h2 style="margin-top:26px">Parts produced</h2>
-<p class="muted">Total units printed per unique part (each successful print credits the plate's object count).</p>
+<p class="muted">Total units printed per unique part (each successful print credits the plate's object count).
+Prints that aren't filed against a part are listed after them under the file they
+printed, marked <span class="tag">not filed</span> — they happened, so they're
+here; say what they made from the Jobs log book and they move up into that part.</p>
 <div class="tbl-wrap">
 <table class="tbl stack">
   <thead><tr><th>Part</th><th>#</th><th>Material</th><th>Produced</th><th>Successful prints</th><th>Failed</th><th>Last printed</th></tr></thead>
@@ -92,6 +95,11 @@ adds up to that printer's figures above.</p>
 .ptiles .tile .pv{font-size:20px;font-weight:700;white-space:nowrap}
 .ptiles .tile .l{white-space:nowrap}
 .ptiles .tile .off{color:var(--muted);font-weight:400;font-size:12px}
+/* Prints with no part (#46): listed under the file they printed, marked so the
+   row reads as work still waiting to be credited rather than as a part. */
+.tag{font-size:10px;text-transform:uppercase;letter-spacing:.04em;padding:1px 6px;border-radius:999px;
+     background:rgba(234,179,8,.15);color:#fde047;border:1px solid #eab308;white-space:nowrap}
+.tile .v.warn{color:#fde047}
 /* The matrix is one column per printer, so it scrolls inside .tbl-wrap rather
    than stacking into cards — a matrix as cards stops being a matrix. */
 #matrix td.num,#matrix th.num{text-align:right}
@@ -188,6 +196,10 @@ async function load(){
     ['v',sum.total_print_hours+' h','Print time'],
     ['v',sum.total_external??0,'Started outside PrintMe'],
     ['v',sum.total_manual??0,'Logged by hand'],
+    // Prints that ran but aren't credited to any part (#46). The hours and
+    // filament are already counted above — this is how much of the log book is
+    // still waiting to be told what it made.
+    ['v'+(sum.total_unfiled?' warn':''),sum.total_unfiled??0,'Not filed to a part'],
   ].map(([c,v,l])=>`<div class="tile"><div class="${c}">${v}</div><div class="l">${l}</div></div>`).join('');
 
   // Per-printer headline pair: hours and parts, the two figures the fleet gets
@@ -218,7 +230,9 @@ async function load(){
   pb.innerHTML=parts.length?'':'<tr><td colspan="7" class="muted">Nothing produced in this period.</td></tr>';
   // data-label feeds the mobile card layout, where the header row is hidden.
   parts.forEach(p=>pb.insertAdjacentHTML('beforeend',
-    `<tr><td data-label="Part">${esc(p.name)}</td><td data-label="#" class="muted">${esc(p.number||'')}</td>
+    `<tr><td data-label="Part">${p.unfiled?`<span class="muted">${esc(p.name)}</span>`:esc(p.name)}${
+       p.unfiled?' <span class="tag" title="This print isn\'t filed against a part, so its objects count for nothing. Open the Jobs log book to say what it made.">not filed</span>':''}</td>
+     <td data-label="#" class="muted">${esc(p.number||'')}</td>
      <td data-label="Material">${matHtml(p.materials)}</td>
      <td data-label="Produced">${p.produced}</td>
      <td data-label="Successful prints">${p.successful_prints}</td>
@@ -245,9 +259,11 @@ function renderMatrix(){
     return;
   }
   body.innerHTML=matrix.rows.map(r=>{
-    // An unmatched external print has no part — it's a machine-time row, so the
-    // name is muted to keep it from reading as a part in the library.
-    const name=r.part_id==null?`<span class="muted">${esc(r.name)}</span>`:esc(r.name);
+    // A print with no part is named after the file it printed (#46), muted and
+    // tagged so it doesn't read as a part in the library.
+    const name=r.unfiled
+      ? `<span class="muted">${esc(r.name)}</span> <span class="tag">not filed</span>`
+      : esc(r.name);
     return `<tr><td>${name}${r.number?` <span class="muted">${esc(r.number)}</span>`:''}</td>`
       +r.cells.map(c=>`<td class="num ${isZero(c)?'zero':''}"
           title="${c.parts} parts · ${c.prints} prints · ${fmtH(c.hours)}">${

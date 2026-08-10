@@ -18,6 +18,12 @@ entered by hand (#31, `source='manual'`) are the same kind of row again — they
 always carry a part, a printer and a duration, so they land in every aggregate
 here with no special-casing.
 
+A print with no part keeps its own identity in both part-level tables (#46): it
+is grouped by the *file* it printed (or the printer's own name for it) and listed
+under that name, rather than being summed into one unnamed row. See
+`_unfiled_key`. Its figures are counted exactly as a part's are, so the totals
+are unchanged — what changes is that the work is attributable.
+
 Two things are optional-window aware (#31): pass `start`/`end` and every figure
 is restricted to prints that *finished* in that range, the same timeline the
 production reports bucket on. Omit both and it's all of time, which is what the
@@ -42,9 +48,38 @@ from jobs.models import (
 )
 from printers.models import Printer
 
-# Label for the matrix row holding prints with no part — an external print that
-# matched nothing (#22). It carries machine time but never parts.
-UNMATCHED_LABEL = "Unmatched prints"
+# A print with no part is still a print (#46). It used to collapse into a single
+# anonymous "Unmatched prints" row, which answered "how much machine time went
+# somewhere unclassified?" and nothing else — you could not tell one unfiled
+# print from thirty of them, or see which file the time went into. Each such
+# print now appears under the name of the file it came from, so it can be
+# recognised and, later, filed against a part from the log book (#35/#39) — at
+# which point it moves out of these rows and into the part's own.
+#
+# Last resort when even the file is unknown: an external print PrintMe adopted
+# from telemetry that matched nothing reports only a task name, and a very old
+# row may not even have that.
+UNFILED_UNKNOWN = "Unnamed print"
+
+
+def _unfiled_key(job: Job) -> tuple[str, object]:
+    """Grouping key for a job with no part (#46).
+
+    By file where there is one — two prints of the same file are prints of the
+    same thing, whatever the printer chose to call the task — and by the
+    printer-reported name otherwise, lowercased so "Clip" and "clip" don't split
+    one unfiled print into two rows.
+    """
+    if job.file_id:
+        return ("file", job.file_id)
+    return ("name", (job.remote_name or "").strip().lower())
+
+
+def _unfiled_label(job: Job, pf: PrintFile | None) -> str:
+    """What to call an unfiled print: its file's name, else the printer's."""
+    if pf is not None:
+        return pf.original_filename
+    return (job.remote_name or "").strip() or UNFILED_UNKNOWN
 
 
 def _duration_s(job: Job) -> int:
@@ -163,6 +198,61 @@ def _iso(value) -> str | None:
     return value.isoformat()
 
 
+def _part_row(name: str, **fields) -> dict:
+    """One row of the parts table. `unfiled` rows (#46) are prints with no part,
+    so they have no part id and no part number, but the same figures."""
+    return {"part_id": None, "name": name, "number": None, "materials": [],
+            "produced": 0, "successful_prints": 0, "failed_prints": 0,
+            "last_printed": None, "unfiled": False, **fields}
+
+
+def unfiled_stats(db: Session, start: date | None = None,
+                  end: date | None = None) -> list[dict]:
+    """Prints with no part, one row per file printed (#46).
+
+    Shaped exactly like a `part_stats` row so the two can be listed in one table.
+    A group with nothing finished in it is left out — a merely *queued* job of an
+    unfiled file is intent, not production, and an all-zero row would read as a
+    print that made nothing.
+    """
+    lo, hi = window_bounds(start, end)
+    jobs = list(db.scalars(
+        _scoped(select(Job).where(Job.part_id.is_(None)), lo, hi)))
+    if not jobs:
+        return []
+    file_ids = {j.file_id for j in jobs if j.file_id}
+    files = {f.id: f for f in db.scalars(
+        select(PrintFile).where(PrintFile.id.in_(file_ids)))} if file_ids else {}
+
+    rows: dict[tuple, dict] = {}
+    for job in jobs:
+        pf = files.get(job.file_id) if job.file_id else None
+        key = _unfiled_key(job)
+        row = rows.get(key)
+        if row is None:
+            row = rows[key] = _part_row(
+                _unfiled_label(job, pf), unfiled=True, file_id=job.file_id,
+                materials=(pf.materials if pf else []))
+        if job.status == SUCCESS:
+            row["produced"] += job.quantity
+            row["successful_prints"] += 1
+            ended = job.ended_at.isoformat() if job.ended_at else None
+            if ended and (row["last_printed"] is None
+                          or ended > row["last_printed"]):
+                row["last_printed"] = ended
+        elif job.status == FAILED:
+            row["failed_prints"] += 1
+        # A hand-recorded filament type is the only material an unfiled print
+        # with no library file can have (#31).
+        if job.material and job.material not in row["materials"]:
+            row["materials"].append(job.material)
+
+    out = [r for r in rows.values()
+           if r["successful_prints"] or r["failed_prints"]]
+    out.sort(key=lambda r: (-r["produced"], r["name"].lower()))
+    return out
+
+
 def part_stats(db: Session, start: date | None = None,
                end: date | None = None) -> list[dict]:
     """Total produced per unique part (the headline metric), plus prints/fails.
@@ -171,6 +261,10 @@ def part_stats(db: Session, start: date | None = None,
     answer to "has this ever been printed?". Inside a window it isn't: 200 parts
     of flat zero would bury the ten that actually ran, so a window keeps only
     parts with activity in it.
+
+    Prints that aren't filed against a part follow, one row per file, flagged
+    `unfiled` (#46) — they are production the fleet really did, and burying them
+    is how a print quietly stops being counted as anything.
     """
     lo, hi = window_bounds(start, end)
     rows = db.execute(_scoped(
@@ -196,20 +290,23 @@ def part_stats(db: Session, start: date | None = None,
         failed = int(r[3]) if r and r[3] else 0
         if windowed and not (produced or prints or failed):
             continue
-        out.append({
-            "part_id": part.id,
-            "name": part.name,
-            "number": part.number,
+        out.append(_part_row(
+            part.name,
+            part_id=part.id,
+            number=part.number,
             # Filament the part is printed in, from its files' slice data, or
             # hand-recorded on its prints when it has no sliced file (#31).
-            "materials": part.materials or materials.get(part.id, []),
-            "produced": produced,
-            "successful_prints": prints,
-            "failed_prints": failed,
-            "last_printed": _iso(r[4]) if r else None,
-        })
+            materials=part.materials or materials.get(part.id, []),
+            produced=produced,
+            successful_prints=prints,
+            failed_prints=failed,
+            last_printed=_iso(r[4]) if r else None,
+        ))
     out.sort(key=lambda d: d["produced"], reverse=True)
-    return out
+    # Unfiled prints last, as their own block: they are production, but they are
+    # not answers to "how many of part X have we made" — that is the question
+    # this table's order is sorted for.
+    return out + unfiled_stats(db, start, end)
 
 
 def _materials_by_part(db: Session) -> dict[int, list[str]]:
@@ -253,10 +350,12 @@ def printer_part_matrix(db: Session, start: date | None = None,
     Successful prints only, counted exactly the way `printer_stats` counts them,
     so a row of the matrix adds up to that printer's Parts and Print time. Parts
     with no production in scope are left out — the point of the grid is to show
-    where work happened, and an all-zero row is noise. Prints with no part (an
-    external print that matched nothing, #22) collapse into one `UNMATCHED_LABEL`
-    row, present only when it has something in it, so the hours still reconcile
-    with the per-printer table.
+    where work happened, and an all-zero row is noise.
+
+    Prints with no part get a row each, keyed on the file they printed and named
+    after it (#46), appended after the parts. They were one lumped "unmatched"
+    row, which reconciled the hours but hid *what* the machine spent them on —
+    the one thing that would let someone recognise the print and file it.
     """
     lo, hi = window_bounds(start, end)
     printers = list(db.scalars(select(Printer).order_by(Printer.name)))
@@ -269,41 +368,57 @@ def printer_part_matrix(db: Session, start: date | None = None,
     files = {f.id: f for f in db.scalars(
         select(PrintFile).where(PrintFile.id.in_(file_ids)))} if file_ids else {}
 
-    cells: dict[int | None, list[dict]] = {}
+    # Keyed ("part", id) or the unfiled key, so a part and a part-less print of
+    # the same file can never land in the same row.
+    cells: dict[tuple, list[dict]] = {}
+    labels: dict[tuple, str] = {}
     for j in jobs:
         i = col.get(j.printer_id)
         if i is None:            # printer deleted, or a job that never had one
             continue
-        row = cells.setdefault(j.part_id, [_cell() for _ in range(n)])
+        if j.part_id is not None:
+            key = ("part", j.part_id)
+        else:
+            key = _unfiled_key(j)
+            labels.setdefault(
+                key, _unfiled_label(j, files.get(j.file_id) if j.file_id else None))
+        row = cells.setdefault(key, [_cell() for _ in range(n)])
         _add(row[i], j.quantity, _job_seconds(j, files.get(j.file_id)))
 
+    part_ids = [k[1] for k in cells if k[0] == "part"]
     parts_by_id = {p.id: p for p in db.scalars(
         select(Part).options(selectinload(Part.files))
-        .where(Part.id.in_([k for k in cells if k is not None])))} if cells else {}
+        .where(Part.id.in_(part_ids)))} if part_ids else {}
     materials = _materials_by_part(db)
 
-    def _row(part_id: int | None) -> dict:
-        row = cells[part_id]
-        part = parts_by_id.get(part_id) if part_id is not None else None
+    def _row(key: tuple) -> dict:
+        row = cells[key]
+        part = parts_by_id.get(key[1]) if key[0] == "part" else None
         totals = _cell()
         for c in row:
             totals["parts"] += c["parts"]
             totals["prints"] += c["prints"]
             totals["hours"] += c["hours"]
         return {
-            "part_id": part_id,
-            "name": part.name if part else UNMATCHED_LABEL,
+            "part_id": part.id if part else None,
+            "name": part.name if part else labels.get(key, UNFILED_UNKNOWN),
             "number": part.number if part else None,
-            "materials": (part.materials or materials.get(part_id, [])
+            "materials": (part.materials or materials.get(part.id, [])
                           if part else []),
+            "unfiled": part is None,
             "cells": [_rounded(c) for c in row],
             "totals": _rounded(totals),
         }
 
-    rows = [_row(pid) for pid in cells if pid is not None]
-    rows.sort(key=lambda r: (-r["totals"]["parts"], r["name"].lower()))
-    if None in cells:
-        rows.append(_row(None))     # always last: it isn't a part
+    def _sorted(keys) -> list[dict]:
+        out = [_row(k) for k in keys]
+        out.sort(key=lambda r: (-r["totals"]["parts"], r["name"].lower()))
+        return out
+
+    # Unfiled prints after the parts: they are not answers to "how many of this
+    # part came off which machine", which is what the grid is ordered for.
+    rows = _sorted([k for k in cells if k[0] == "part"])
+    rows += _sorted([k for k in cells if k[0] != "part"])
 
     printer_totals = []
     for i in range(n):
@@ -375,6 +490,12 @@ def summary(db: Session, start: date | None = None,
         "total_external": sum(1 for j in jobs if j.source == SOURCE_EXTERNAL),
         # Past prints typed into the log book after the fact (#31).
         "total_manual": sum(1 for j in jobs if j.source == SOURCE_MANUAL),
+        # Finished prints not filed against any part (#46). Their time and
+        # filament are already in the totals above; this is the count of prints
+        # whose *production* is unattributed, i.e. how much of the log book is
+        # still waiting to be classified.
+        "total_unfiled": sum(1 for j in jobs if j.part_id is None
+                             and j.status in (SUCCESS, FAILED)),
         "total_filament_g": round(filament_g, 1),
         "total_print_hours": round(print_time_s / 3600, 1),
         "unique_parts": unique_parts,

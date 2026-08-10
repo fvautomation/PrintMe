@@ -6,7 +6,7 @@
 <div class="page-head">
   <h1>File library</h1>
   <div class="head-actions">
-    <button id="parts-btn" class="btn ghost">Manage parts</button>
+    <button id="new-part-btn" class="btn ghost">+ New part</button>
     <button id="upload-btn" class="btn">+ Upload .3mf</button>
   </div>
 </div>
@@ -22,6 +22,17 @@
     </div>
     <div id="folder-tree"></div>
     <p class="folders-hint muted">Drag a part or folder onto a folder to move it.</p>
+    <!-- The explanation that used to open with the Manage parts dialog (#45).
+         Folded away, because it is read once and then never again. -->
+    <details class="parts-explain">
+      <summary>What is a part?</summary>
+      A <strong>Part</strong> is a physical object you print. An upload is filed
+      against a Part taken from its file name — <em>tray-clip_v2.gcode.3mf</em> and
+      <em>tray-clip.gcode.3mf</em> both land on <em>tray clip</em> — so PrintMe can
+      total how many of each you've made across the whole fleet. Change the
+      <em>Part</em> column on any file if a guess was wrong, rename or re-file a
+      part with the ✎ on its row, and use folders to group them however you like.
+    </details>
   </aside>
 
   <div class="lib-main">
@@ -61,33 +72,39 @@
   </form>
 </dialog>
 
-<dialog id="parts-dialog">
-  <div class="parts-mgr">
-    <div class="parts-head">
-      <h2>Parts</h2>
-      <button id="parts-close" class="icon-btn" title="Close">✕</button>
-    </div>
-    <p class="parts-explain">
-      A <strong>Part</strong> is a physical object you print. An upload is filed
-      against a Part taken from its file name — <em>tray-clip_v2.gcode.3mf</em> and
-      <em>tray-clip.gcode.3mf</em> both land on <em>tray clip</em> — so PrintMe can
-      total how many of each part you've made across the whole fleet. Change the
-      <em>Part</em> column on any file if a guess was wrong, and use
-      <strong>folders</strong> to group parts however you like.
-    </p>
-    <ul id="parts-list"></ul>
-    <form id="part-form">
-      <div class="part-form-row">
-        <input name="name" placeholder="Part name" required>
-        <input name="number" placeholder="Part # (optional)">
-      </div>
-      <input name="description" placeholder="Description (optional)">
-      <div class="part-form-row">
-        <select name="folder_id" id="part-form-folder"></select>
-      </div>
-      <div class="dialog-actions"><button class="btn sm">Add part</button></div>
-    </form>
+<!-- Look at a file before printing it (#47). Everything here is read out of the
+     stored 3mf on demand: the plate Bambu Studio rendered, how big the thing on
+     it is, and the profile it was sliced with. It is not a 3D viewer — a sliced
+     export contains no model mesh, only the rendered preview and the gcode. -->
+<dialog id="inspect-dialog">
+  <div class="ins-head">
+    <h2 id="ins-title">File</h2>
+    <button id="ins-close" class="icon-btn" title="Close">✕</button>
   </div>
+  <div id="ins-body"></div>
+</dialog>
+
+<!-- Create a part up front (#45). Usually a part appears on its own, named after
+     the first file uploaded for it; this is for the other order — the part is
+     known (it has a number, it belongs in a folder) before anything is sliced.
+     Everything *after* creation is edited on the part's own row in the table. -->
+<dialog id="part-dialog">
+  <form id="part-form">
+    <h2>New part</h2>
+    <p class="muted up-hint">A physical object you print. Its file revisions are
+      filed under it, and its produced total adds up across the fleet.</p>
+    <div class="two">
+      <label>Name<input name="name" maxlength="120" placeholder="e.g. Tray clip" required></label>
+      <label>Part #<input name="number" maxlength="80" placeholder="optional"></label>
+    </div>
+    <label>Description<input name="description" placeholder="optional"></label>
+    <label>Folder<select name="folder_id" id="part-form-folder"></select></label>
+    <div class="dialog-actions">
+      <button type="button" id="part-cancel" class="btn ghost">Cancel</button>
+      <button class="btn">Add part</button>
+    </div>
+    <div id="part-error" class="alert-error" style="display:none"></div>
+  </form>
 </dialog>
 
 <style>
@@ -103,7 +120,7 @@
    ellipsise instead of pushing the table back into a horizontal scroller. */
 .part-sel{width:100%;max-width:240px}
 .rowbtns .send-sel{max-width:150px}
-#parts-dialog{width:460px}
+#part-dialog{width:460px}
 #upload-dialog{width:460px}
 .up-hint{font-size:12px;line-height:1.5;margin:0}
 
@@ -128,12 +145,22 @@
 .ftoggle{width:12px;flex-shrink:0;text-align:center;color:var(--muted);font-size:10px}
 #folder-crumb{font-size:12px;min-height:16px}
 
-/* Part group rows: file revisions sit under the part they belong to */
+/* Part group rows: file revisions sit under the part they belong to. Since #45
+   this row *is* the part — its name, number, folder, description and the ✎ / ✕
+   that used to live in the Manage parts dialog. */
 .grp td{background:var(--panel-2);border-top:1px solid var(--border)}
 .grp-inner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;cursor:grab}
 .grp-name{font-weight:600}
 .grp-path{font-size:12px;color:var(--muted)}
 .grp-count{font-size:12px;color:var(--muted)}
+.grp-desc{font-size:12px;overflow-wrap:anywhere}
+/* Pushed right, and only on hover/focus: the row is read far more often than
+   it is edited, and two icons per part is a lot of permanent furniture. */
+.grp-acts{margin-left:auto;display:flex;gap:2px;visibility:hidden;flex-shrink:0}
+.grp:hover .grp-acts,.grp-acts:focus-within{visibility:visible}
+/* A part with no revisions yet — created by hand, or left behind when its last
+   file was deleted. It stays listed, or there'd be no way to rename or re-file it. */
+.grp-empty td{color:var(--muted);font-size:12px;font-style:italic}
 .grp.dragging{opacity:.5}
 
 /* File name cell + inline rename */
@@ -145,28 +172,47 @@
 .rename-wrap{display:flex;gap:6px;align-items:center}
 .rename-wrap input{flex:1;min-width:120px}
 
-/* Parts dialog */
-.parts-head{display:flex;align-items:center;justify-content:space-between}
-.parts-head h2{margin:0;font-size:18px}
-.parts-explain{font-size:13px;color:var(--muted);line-height:1.5;background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin:12px 0}
+/* The "what is a part?" note, folded into the folder panel (#45). */
+.parts-explain{font-size:12px;color:var(--muted);line-height:1.5;background:var(--panel-2);
+  border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin:10px 0 0}
+.parts-explain summary{cursor:pointer;color:var(--text);font-size:12px}
+.parts-explain[open] summary{margin-bottom:6px}
 .parts-explain strong{color:var(--text)}
-#parts-list{list-style:none;padding:0;margin:0;max-height:300px;overflow:auto}
-.parts-folder{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:10px 0 4px}
-.part-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px}
-.part-item .part-name{font-weight:600}
-.part-item .part-mat{margin-top:4px;font-size:12px}
-.part-item .part-desc{font-size:12px;margin-top:2px}
-.part-actions{display:flex;gap:2px;flex-shrink:0}
-.parts-empty{color:var(--muted);padding:8px 0}
+
+/* File inspector (#47). Wider than a form dialog: it is a preview beside a
+   figures panel, with the settings sheet under both. */
+#inspect-dialog{width:min(780px,calc(100vw - 32px));max-height:calc(100vh - 48px);overflow:auto}
+.ins-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.ins-head h2{font-size:17px;overflow-wrap:anywhere}
+.ins-top{display:flex;gap:16px;flex-wrap:wrap;margin-top:12px}
+/* The preview is square in the export; contain rather than cover so a tall plate
+   isn't cropped to look like it fills the bed. */
+.ins-img{width:260px;height:260px;object-fit:contain;flex:0 0 auto;
+  background:var(--panel-2);border:1px solid var(--border);border-radius:10px}
+.ins-figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(116px,1fr));
+  gap:10px;flex:1 1 260px;align-content:start}
+.ins-fig .k{font-size:11px;color:var(--muted)}
+.ins-fig .v{font-size:16px;font-weight:600;overflow-wrap:anywhere}
+.ins-plates{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.ins-sec h3{font-size:11px;text-transform:uppercase;letter-spacing:.04em;
+  color:var(--muted);margin:16px 0 4px}
+.ins-tbl{width:100%;border-collapse:collapse;font-size:13px}
+.ins-tbl td{padding:4px 6px;border-bottom:1px solid var(--border);vertical-align:top}
+.ins-tbl td.k{color:var(--muted);width:46%}
+.ins-fits{display:flex;flex-wrap:wrap;gap:6px}
+/* Does it fit that model's bed? A reference table, not telemetry — see
+   printers/hardware.py, which is also where a new model gets added. */
+.fit{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--border);background:var(--panel-2)}
+.fit.yes{color:#86efac;border-color:var(--accent)}
+.fit.no{color:#fca5a5;border-color:var(--danger)}
+.swatch{display:inline-block;width:9px;height:9px;border-radius:2px;border:1px solid var(--border);margin-right:4px}
+.thumb.zoom{cursor:zoom-in}
+
+/* Editing a part in place, on its own row in the table. */
 .part-edit{display:flex;flex-direction:column;gap:6px;width:100%}
-.part-edit-row{display:flex;gap:6px}
-.part-edit input,.part-edit select{flex:1;min-width:0}
+.part-edit-row{display:flex;gap:6px;flex-wrap:wrap}
+.part-edit input,.part-edit select{flex:1 1 140px;min-width:0}
 .part-edit .dialog-actions{margin:0}
-#part-form{display:flex;flex-direction:column;gap:8px;margin-top:14px;padding-top:14px;border-top:1px solid var(--border)}
-.part-form-row{display:flex;gap:8px}
-.part-form-row input[name=name]{flex:2}
-.part-form-row input[name=number]{flex:1}
-#part-form input,#part-form select{width:100%}
 
 @media (max-width:900px){
   /* Tree above the table rather than a 230px column squeezing it. */
@@ -180,8 +226,8 @@
      heading above its revisions rather than as another file card. */
   .tbl.stack tr.grp{background:var(--panel-2);padding:6px 12px;margin-bottom:6px}
   .grp-inner{cursor:default}
-  .part-form-row{flex-direction:column}
-  .part-item{flex-wrap:wrap}
+  /* No hover on a touch screen, so the part's own controls stay put. */
+  .grp-acts{visibility:visible}
 }
 </style>
 {% endblock %}
@@ -239,14 +285,17 @@ function folderPath(id) {
   return names.join(' / ');
 }
 
-// File count for a folder subtree — what the tree is really browsing.
+// Parts in a folder subtree — folders hold parts, not files (see PartFolder), and
+// since #45 a part with no revisions is listed too, so counting files would show
+// an empty folder that visibly has something in it.
 function countIn(ids) {
-  const pids = new Set(parts.filter(p => ids === 'unfiled' ? !p.folder_id : ids.has(p.folder_id)).map(p => p.id));
-  return files.filter(f => pids.has(f.part_id)).length;
+  return parts.filter(p => ids === 'unfiled' ? !p.folder_id : ids.has(p.folder_id)).length;
 }
 
 function renderTree() {
   const host = document.getElementById('folder-tree');
+  // Files with no part at all show up under Unfiled as their own group, so they
+  // count towards it.
   const unfiledCount = countIn('unfiled') + files.filter(f => !f.part_id).length;
   const build = pid => {
     const kids = childFolders(pid);
@@ -269,8 +318,8 @@ function renderTree() {
   };
   host.innerHTML = `<ul class="ftree">
     <li><div class="frow ${selected==='all'?'sel':''}" data-folder="all">
-      <span class="ftoggle"></span><span class="fname-t">All files</span>
-      <span class="fcount">${files.length}</span></div></li>
+      <span class="ftoggle"></span><span class="fname-t">All parts</span>
+      <span class="fcount">${parts.length}</span></div></li>
     </ul>${build(null)}<ul class="ftree">
     <li><div class="frow ${selected==='unfiled'?'sel':''}" data-folder="unfiled">
       <span class="ftoggle"></span><span class="fname-t">Unfiled</span>
@@ -372,27 +421,32 @@ function folderOptions(sel) {
   return opts.join('');
 }
 
-// The files the current folder selection is asking for, grouped by part so a
-// part's revisions read as one block.
+// What the current folder selection is asking for: the parts in scope, each with
+// its file revisions under it.
+//
+// Driven by `parts`, not by `files` (#45). A part with no revisions — created up
+// front, or left behind when its last file was deleted — is still a part, and
+// leaving it out of the only table that lists parts is how it becomes impossible
+// to rename, re-file or delete.
 function visibleGroups() {
-  const byId = new Map(parts.map(p => [p.id, p]));
   const ids = (selected === 'all' || selected === 'unfiled') ? selected : subtree(selected);
-  const wanted = f => {
-    const p = byId.get(f.part_id);
-    if (ids === 'all') return true;
-    if (ids === 'unfiled') return !p || !p.folder_id;   // no part counts as unfiled
-    return p && ids.has(p.folder_id);
-  };
-  const groups = new Map();
-  for (const f of files.filter(wanted)) {
-    const key = f.part_id || 0;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(f);
+  const wanted = p => ids === 'all' ? true
+    : ids === 'unfiled' ? !p.folder_id
+    : ids.has(p.folder_id);
+  const byPart = new Map();
+  for (const f of files) if (f.part_id) {
+    if (!byPart.has(f.part_id)) byPart.set(f.part_id, []);
+    byPart.get(f.part_id).push(f);
   }
-  // Parts A–Z; files with no part last, since they're the ones needing attention.
-  return [...groups.entries()]
-    .map(([pid, fs]) => ({part: byId.get(pid) || null, files: fs}))
-    .sort((a,b) => !a.part ? 1 : !b.part ? -1 : a.part.name.localeCompare(b.part.name));
+  const groups = parts.filter(wanted)
+    .map(p => ({part: p, files: byPart.get(p.id) || []}))
+    .sort((a,b) => a.part.name.localeCompare(b.part.name));
+  // Files belonging to no part at all: last, because they're the ones needing
+  // attention, and only where they belong — they are themselves unfiled.
+  const orphans = files.filter(f => !f.part_id);
+  if (orphans.length && (ids === 'all' || ids === 'unfiled'))
+    groups.push({part: null, files: orphans});
+  return groups;
 }
 
 function renderFiles() {
@@ -403,32 +457,45 @@ function renderFiles() {
   body.innerHTML = '';
   const groups = visibleGroups();
   if (!groups.length) {
-    body.innerHTML = files.length
+    body.innerHTML = (parts.length || files.length)
       ? '<tr><td colspan="10" class="muted">Nothing in this folder yet — drag a part onto it, or pick another folder.</td></tr>'
-      : '<tr><td colspan="10" class="muted">No files yet — upload a .gcode.3mf.</td></tr>';
+      : '<tr><td colspan="10" class="muted">Nothing here yet — upload a .gcode.3mf, or add a part.</td></tr>';
     return;
   }
   for (const g of groups) {
     const head = document.createElement('tr');
     head.className = 'grp';
     const path = g.part && g.part.folder_id ? folderPath(g.part.folder_id) : '';
+    // The part's own row: what it is, and (since #45) where it's edited.
     head.innerHTML = `<td colspan="10"><div class="grp-inner" ${g.part?`draggable="true" data-pid="${g.part.id}" title="Drag onto a folder to file this part"`:''}>
       <span class="grp-name">${g.part ? esc(g.part.name) + (g.part.number?` <span class="muted">#${esc(g.part.number)}</span>`:'') : 'No part assigned'}</span>
       ${path?`<span class="grp-path">${esc(path)}</span>`:''}
       <span class="grp-count">${g.files.length} file${g.files.length===1?'':'s'}</span>
-      ${g.part?matHtml(g.part.materials):''}</div></td>`;
+      ${g.part?matHtml(g.part.materials):''}
+      ${g.part&&g.part.description?`<span class="grp-desc muted">${esc(g.part.description)}</span>`:''}
+      ${g.part?`<span class="grp-acts">
+        <button class="icon-btn pedit" data-pid="${g.part.id}" title="Rename / renumber / re-file this part">✎</button>
+        <button class="icon-btn pdel" data-pid="${g.part.id}" title="Delete this part">✕</button>
+      </span>`:''}</div></td>`;
     body.appendChild(head);
+    if (g.part && !g.files.length)
+      body.insertAdjacentHTML('beforeend', '<tr class="grp-empty"><td colspan="10">'
+        + 'No revisions yet — upload a .gcode.3mf for it, or set the Part column on a file below.</td></tr>');
 
     for (const f of g.files) {
       const fil = (f.total_weight_g||0).toFixed(1)+' g';
+      // A job prints one plate, so Time is that plate's estimate (#44); the
+      // all-plate total goes in the tooltip, where it can't be mistaken for it.
+      const multi = (f.plate_count || 1) > 1 && f.plate_time_s;
       // Cache-buster keyed on the content hash so a replaced file never shows a stale preview.
       const thumbSrc = `/api/files/${f.id}/thumbnail?v=${(f.sha256||'').slice(0,8)}`;
       const tr = document.createElement('tr');
       // data-label feeds the mobile card layout, where the header row is hidden.
       tr.innerHTML = `
-        <td>${f.verified?`<img class="thumb" src="${thumbSrc}" onerror="this.style.visibility='hidden'">`:'<div class="thumb"></div>'}</td>
+        <td>${f.verified?`<img class="thumb zoom inspect" data-fid="${f.id}" src="${thumbSrc}" title="Look inside this file" onerror="this.style.visibility='hidden'">`:'<div class="thumb"></div>'}</td>
         <td data-label="File">
           <div class="fname-row"><span class="fname">${esc(f.original_filename)}</span>
+            ${f.verified?`<button class="icon-btn inspect" data-fid="${f.id}" title="Look inside: preview, size and the settings it was sliced with">🔍</button>`:''}
             <button class="icon-btn rename" data-fid="${f.id}" title="Rename">✎</button></div>
           <div class="muted">${fmtSize(f.size_bytes)}</div>${f.verify_error?`<div class="ferr">${esc(f.verify_error)}</div>`:''}</td>
         <td data-label="Part"><select data-fid="${f.id}" class="part-sel">${partOptions(f.part_id)}</select></td>
@@ -436,7 +503,8 @@ function renderFiles() {
         <td data-label="Plates">${f.plate_count||'—'}</td>
         <td data-label="Objects">${f.total_objects||'—'}</td>
         <td data-label="Filament">${f.verified?fil:'—'}</td>
-        <td data-label="Time">${fmtTime(f.total_time_s)}</td>
+        <td data-label="Time" title="${multi?'One run of plate '+esc(f.selected_plate)+'. All '+esc(f.plate_count)+' plates together: '+esc(fmtTime(f.total_time_s)):''}"
+          >${fmtTime(f.plate_time_s ?? f.total_time_s)}${multi?'<span class="muted"> /plate</span>':''}</td>
         <td data-label="Verified">${f.verified?'<span class="badge ok">verified</span>':'<span class="badge bad">failed</span>'}</td>
         <td><div class="rowbtns">
           <input class="copies" type="number" min="1" max="500" value="1" title="Copies" ${f.verified?'':'disabled'}>
@@ -451,12 +519,23 @@ function renderFiles() {
     }
   }
   // Dragging a part group onto a folder files the part (and its revisions with it).
-  body.querySelectorAll('[data-pid]').forEach(el => {
+  body.querySelectorAll('.grp-inner[data-pid]').forEach(el => {
     el.ondragstart = e => {
       e.dataTransfer.setData('printme/part', el.dataset.pid);
       el.closest('tr').classList.add('dragging');
     };
     el.ondragend = () => el.closest('tr').classList.remove('dragging');
+  });
+  // The part's own controls, where the Manage parts dialog used to be (#45).
+  body.querySelectorAll('.pedit').forEach(b => b.onclick = () =>
+    startEditPart(parts.find(p => p.id === +b.dataset.pid), b.closest('td')));
+  body.querySelectorAll('.pdel').forEach(b => b.onclick = async () => {
+    const p = parts.find(x => x.id === +b.dataset.pid);
+    if (!p) { await loadAll(); return; }              // deleted under us
+    if (!confirm(`Delete part "${p.name}"? Its files stay but become unassigned, `
+      + `and its print history stops counting towards a part.`)) return;
+    try { await api(`/api/parts/${p.id}`, {method:'DELETE'}); await loadAll(); }
+    catch(e){ setStatus('✗ '+e.message); }
   });
   // Reassigning a file re-groups it, so reload rather than patch in place.
   body.querySelectorAll('.part-sel').forEach(s => s.onchange = async () => {
@@ -468,6 +547,10 @@ function renderFiles() {
   });
   body.querySelectorAll('.rename').forEach(b => b.onclick = () =>
     startRename(files.find(f => f.id === +b.dataset.fid), b));
+  // Both the magnifier and the preview itself open the inspector (#47) — the
+  // thumbnail is the thing people reach for when they want a better look at it.
+  body.querySelectorAll('.inspect').forEach(b => b.onclick = () =>
+    inspect(+b.dataset.fid, null));
   // "Queue on…" — queues job(s) onto a printer, or the general queue (#15/#16).
   // Queueing records intent; the file is transferred to the printer at start time.
   body.querySelectorAll('.send-sel').forEach(s => s.onchange = async () => {
@@ -625,70 +708,161 @@ uEl('upload-form').addEventListener('submit', async (e) => {
   loadAll();
 });
 
-// Parts dialog
-const pd = document.getElementById('parts-dialog');
-document.getElementById('parts-btn').onclick = () => { renderParts(); pd.showModal(); };
-document.getElementById('parts-close').onclick = () => pd.close();
+// --- File inspector (#47) ---------------------------------------------------
+// "Is there a way to see the print file before printing it?" — this is that. A
+// sliced 3mf has no model mesh in it, so there is nothing to render in 3D; what
+// it does have is the plate preview Bambu Studio baked in, the bounding box of
+// what's on the bed, and the entire resolved slicer profile. All three are read
+// off disk when the dialog opens (GET /api/files/{id}/analysis), so an old file
+// uploaded long before this existed shows just as much as a new one.
+const insDlg = document.getElementById('inspect-dialog');
+const iEl = id => document.getElementById(id);
+let insFileId = null;
+
+document.getElementById('ins-close').onclick = () => insDlg.close();
+
+const mm = v => v == null ? '—' : `${(+v).toFixed(1)} mm`;
+const dims = a => (a && a.length) ? a.map(v => (+v).toFixed(1)).join(' × ') + ' mm' : '—';
+
+async function inspect(fileId, plate) {
+  const f = files.find(x => x.id === fileId);
+  if (!f) return;
+  insFileId = fileId;
+  iEl('ins-title').textContent = f.original_filename;
+  iEl('ins-body').innerHTML = '<p class="muted">Reading the file…</p>';
+  if (!insDlg.open) insDlg.showModal();
+  let a;
+  try {
+    a = await api(`/api/files/${fileId}/analysis${plate ? '?plate='+plate : ''}`);
+  } catch(e) {
+    iEl('ins-body').innerHTML = `<div class="alert-error">Could not read it: ${esc(e.message)}</div>`;
+    return;
+  }
+  renderInspect(a, f);
+}
+
+function figure(k, v) {
+  return `<div class="ins-fig"><div class="k">${k}</div><div class="v">${v}</div></div>`;
+}
+
+function renderInspect(a, f) {
+  if (!a.ok || !a.plate) {
+    iEl('ins-body').innerHTML = `<div class="alert-error">Nothing to show: ${
+      esc(a.error || 'this file could not be parsed')}</div>`;
+    return;
+  }
+  const p = a.plate;
+  const src = `/api/files/${a.file.id}/thumbnail?plate=${p.index}&v=${(f.sha256||'').slice(0,8)}`;
+  const figs = [
+    figure('Print time', fmtTime(p.prediction_s)),
+    figure('Filament', p.weight_g != null ? (+p.weight_g).toFixed(1)+' g' : '—'),
+    figure('Objects', p.object_count || '—'),
+    // The parts' own box — the prime tower is on the plate but isn't a part of
+    // anything, so it's kept out of this and shown as the bed footprint below.
+    figure('Size', dims(p.size_mm)),
+    figure('Layers', p.layers != null ? `${p.layers} × ${
+      p.objects[0] && p.objects[0].layer_height ? p.objects[0].layer_height+' mm' : ''}`.trim() : '—'),
+    figure('Nozzle', mm(p.nozzle_mm)),
+  ].join('');
+
+  const plateSwitch = a.plate_indexes.length > 1
+    ? `<div class="ins-plates">${a.plate_indexes.map(i =>
+        `<button class="btn sm ${i===p.index?'':'ghost'} plate-btn" data-plate="${i}">Plate ${i}</button>`).join('')}
+       </div>` : '';
+
+  const fits = (p.fits||[]).filter(x => x.fits !== null);
+  const fitHtml = fits.length ? `<div class="ins-sec"><h3>Fits on</h3><div class="ins-fits">${
+    fits.map(x => `<span class="fit ${x.fits?'yes':'no'}" title="${esc(x.model)} build volume ${
+      x.volume_mm.join(' × ')} mm">${x.fits?'✓':'✗'} ${esc(x.model)}</span>`).join('')
+    }</div></div>` : '';
+
+  const filaments = (p.filaments||[]).length ? `<div class="ins-sec"><h3>Filament</h3>
+    <table class="ins-tbl">${p.filaments.map(fl => `<tr>
+      <td class="k"><span class="swatch" style="background:${cssColor(fl.color)}"></span>${
+        esc(fl.type||'filament')}</td>
+      <td>${fl.used_g != null ? (+fl.used_g).toFixed(2)+' g' : '—'}${
+        fl.used_m != null ? ` <span class="muted">· ${(+fl.used_m).toFixed(2)} m</span>` : ''}</td>
+      </tr>`).join('')}</table></div>` : '';
+
+  const objects = (p.objects||[]).length ? `<div class="ins-sec"><h3>On the plate</h3>
+    <table class="ins-tbl">${p.objects.map(o => `<tr>
+      <td class="k">${esc(o.name)}</td>
+      <td>${dims(o.size_mm)}${o.layer_height?` <span class="muted">· ${o.layer_height} mm layers</span>`:''}</td>
+      </tr>`).join('')}
+      ${p.bed_footprint_mm ? `<tr><td class="k">Used on the bed</td><td>${
+        dims(p.bed_footprint_mm)}<span class="muted"> — including any prime tower</span></td></tr>`:''}
+      </table></div>` : '';
+
+  // The settings sheet. The server picks and labels these — 545 keys come out of
+  // the gcode and dumping them all would answer nothing.
+  const settings = (p.settings||[]).length ? `<div class="ins-sec"><h3>Sliced with</h3>
+    <table class="ins-tbl">${p.settings.map(s =>
+      `<tr><td class="k">${esc(s.label)}</td><td>${esc(s.value)}</td></tr>`).join('')}
+    </table></div>`
+    : `<div class="ins-sec"><h3>Sliced with</h3><p class="muted up-hint">This export
+       carries no settings block — it was made by an older Bambu Studio, or by
+       another slicer.</p></div>`;
+
+  iEl('ins-body').innerHTML = `${plateSwitch}
+    <div class="ins-top">
+      <img class="ins-img" src="${src}" alt="Plate ${p.index} preview"
+           onerror="this.style.visibility='hidden'">
+      <div class="ins-figs">${figs}</div>
+    </div>
+    ${fitHtml}${objects}${filaments}${settings}
+    <p class="muted up-hint" style="margin-top:14px">${esc(f.original_filename)} —
+      ${esc(fmtSize(a.file.size_bytes))}, plate ${p.index} of ${a.file.plate_count||1}${
+      a.sliced_with?`, Bambu Studio ${esc(a.sliced_with)}`:''}${
+      a.printer_model_id?`, sliced for ${esc(a.printer_model_id)}`:''}.</p>`;
+
+  iEl('ins-body').querySelectorAll('.plate-btn').forEach(b =>
+    b.onclick = () => inspect(insFileId, +b.dataset.plate));
+}
+
+// A slicer colour is '#RRGGBB' or 'RRGGBBAA' off the wire. Anything that isn't
+// plainly hex is dropped rather than interpolated into a style attribute.
+function cssColor(c) {
+  const hex = String(c||'').replace('#','').slice(0,6);
+  return /^[0-9a-fA-F]{6}$/.test(hex) ? '#'+hex : 'transparent';
+}
+
+// --- Parts, in the library rather than beside it (#45) ---------------------
+// "Manage parts" was a modal listing every part with its own add form, edit and
+// delete — a second view of what this page already shows, grouped by the same
+// folders, that could only drift from it. The table's part rows carry the edit
+// and delete; only *creating* a part before any file exists for it needs a form
+// of its own, and that is all this dialog is.
+const pd = document.getElementById('part-dialog');
+document.getElementById('new-part-btn').onclick = () => {
+  const form = document.getElementById('part-form');
+  form.reset();
+  // Defaults to the folder being browsed, like the upload dialog does (#36).
+  document.getElementById('part-form-folder').innerHTML = folderOptions(
+    (selected === 'all' || selected === 'unfiled') ? null : selected);
+  document.getElementById('part-error').style.display = 'none';
+  pd.showModal();
+};
+document.getElementById('part-cancel').onclick = () => pd.close();
 document.getElementById('part-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const fd = new FormData(e.target);
-  const payload = Object.fromEntries(fd);
+  const payload = Object.fromEntries(new FormData(e.target));
   for (const k of ['number','description']) if (!payload[k]) delete payload[k];
   payload.folder_id = payload.folder_id ? +payload.folder_id : null;
-  try { await api('/api/parts', {method:'POST', body:JSON.stringify(payload)}); e.target.reset(); await loadAll(); renderParts(); }
-  catch(err){ alert(err.message); }
+  const err = document.getElementById('part-error');
+  err.style.display = 'none';
+  try {
+    await api('/api/parts', {method:'POST', body:JSON.stringify(payload)});
+    pd.close();
+    setStatus(`✓ Part “${payload.name}” added.`);
+    await loadAll();
+  } catch(ex){ err.textContent = ex.message; err.style.display = 'block'; }
 });
 
-function renderParts(){
-  const ul = document.getElementById('parts-list');
-  // Folder select on the add-part form, so a new part can be filed immediately.
-  document.getElementById('part-form-folder').innerHTML = folderOptions(null);
-  ul.innerHTML = '';
-  if (!parts.length) { ul.innerHTML = '<li class="parts-empty">No parts yet — upload a file, or add one below.</li>'; return; }
-  // Grouped by folder so the dialog matches the tree; unfiled parts last.
-  const groups = new Map([[null, []]]);
-  parts.forEach(p => {
-    const k = p.folder_id || null;
-    if (!groups.has(k)) groups.set(k, []);
-    groups.get(k).push(p);
-  });
-  const keys = [...groups.keys()].filter(k => groups.get(k).length)
-    .sort((a,b) => a === null ? 1 : b === null ? -1 : folderPath(a).localeCompare(folderPath(b)));
-  for (const key of keys) {
-    const h = document.createElement('li');
-    h.className = 'parts-folder';
-    h.textContent = key === null ? 'Unfiled' : folderPath(key);
-    ul.appendChild(h);
-    groups.get(key).forEach(p => ul.appendChild(partItem(p)));
-  }
-}
-
-function partItem(p) {
-  const li = document.createElement('li');
-  li.className = 'part-item';
-  li.innerHTML = `
-    <div class="part-info">
-      <div class="part-name">${esc(p.name)}${p.number?` <span class="muted">#${esc(p.number)}</span>`:''}</div>
-      <div class="part-mat">${p.materials && p.materials.length
-        ? matHtml(p.materials)
-        : '<span class="muted">material unknown — assign a file</span>'}</div>
-      ${p.description?`<div class="part-desc muted">${esc(p.description)}</div>`:''}
-    </div>
-    <div class="part-actions">
-      <button class="icon-btn edit" title="Edit">✎</button>
-      <button class="icon-btn del" title="Delete">✕</button>
-    </div>`;
-  li.querySelector('.edit').onclick = () => startEditPart(p, li);
-  li.querySelector('.del').onclick = async () => {
-    if(!confirm(`Delete part "${p.name}"? Files stay but become unassigned.`)) return;
-    await api(`/api/parts/${p.id}`, {method:'DELETE'}); await loadAll(); renderParts();
-  };
-  return li;
-}
-
-// Inline edit of an existing part (name / number / description / folder) via PUT.
-// The folder select is the keyboard/touch route to what dragging does in the tree.
-function startEditPart(p, li){
+// Inline edit of an existing part (name / number / description / folder) via PUT,
+// in place on its row. The folder select is the keyboard/touch route to what
+// dragging in the tree does.
+function startEditPart(p, host){
+  if (!p || !host) return;
   const name = document.createElement('input'); name.placeholder = 'Part name'; name.value = p.name;
   const number = document.createElement('input'); number.placeholder = 'Part #'; number.value = p.number || '';
   const desc = document.createElement('input'); desc.placeholder = 'Description'; desc.value = p.description || '';
@@ -698,8 +872,13 @@ function startEditPart(p, li){
   const row = document.createElement('div'); row.className = 'part-edit-row'; row.append(name, number);
   const actions = document.createElement('div'); actions.className = 'dialog-actions'; actions.append(cancel, save);
   const wrap = document.createElement('div'); wrap.className = 'part-edit'; wrap.append(row, desc, folder, actions);
-  li.innerHTML = ''; li.appendChild(wrap);
+  host.innerHTML = ''; host.appendChild(wrap);
   name.focus(); name.select();
+  // Buttons inside a table, not a form: without this they're type=submit only in
+  // spirit, but Enter in a field would still be a no-op, so Enter saves too.
+  [name, number, desc].forEach(i => i.onkeydown = e => {
+    if (e.key === 'Enter') doSave(); else if (e.key === 'Escape') renderFiles();
+  });
   const doSave = async () => {
     if (!name.value.trim()) { name.focus(); return; }
     save.disabled = cancel.disabled = true;
@@ -710,11 +889,11 @@ function startEditPart(p, li){
         description: desc.value.trim() || null,
         folder_id: folder.value ? +folder.value : null,
       })});
-      await loadAll(); renderParts();
-    } catch(e){ alert(e.message); renderParts(); }
+      await loadAll();
+    } catch(e){ setStatus('✗ '+e.message); renderFiles(); }
   };
   save.onclick = doSave;
-  cancel.onclick = () => renderParts();
+  cancel.onclick = () => renderFiles();
 }
 
 loadAll();

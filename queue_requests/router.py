@@ -16,6 +16,11 @@ from auth.permissions import require_operator, require_requester
 from core.config import settings
 from core.database import get_db
 from core.templates import templates
+from files import geometry, threemf
+# For the two serializers that shape an analysis payload: the approver's view of
+# a sliced attachment has to be the same shape as the Files page's (#47/#48), and
+# duplicating them is how the two quietly stop matching.
+from files import router as files_router
 from files.models import Part
 from queue_requests import service
 from queue_requests.models import PENDING, PartRequest, RequestAttachment
@@ -228,6 +233,49 @@ def api_download_attachment(request_id: int, attachment_id: int, request: Reques
     # the way in (service._display_name), including the quote character.
     return FileResponse(path, media_type="application/octet-stream",
                         filename=att.original_filename)
+
+
+@router.get("/api/requests/{request_id}/attachments/{attachment_id}/analysis",
+            dependencies=[Depends(require_operator)])
+def api_analyse_attachment(request_id: int, attachment_id: int,
+                           db: Session = Depends(get_db)):
+    """What can be worked out about an attached design file (#48).
+
+    An approver has to decide priority and placement from a STEP or an STL, and
+    the request itself says nothing about the object — so measure it: a bounding
+    box in millimetres, and which printer models that fits. Staff only: this
+    reads bytes off disk and takes as long as the file is big, and it is the
+    approver's question.
+
+    A *sliced* 3mf is a different case and gets the full treatment — it carries
+    print time, filament and the whole slicer profile, exactly like a library
+    file does on the Files page (#47).
+    """
+    _, att = _load(db, request_id, attachment_id)
+    path = service.attachment_path(att)
+    if not path.exists():
+        raise HTTPException(404, "That file is no longer on disk")
+
+    out: dict = {"attachment_id": att.id, "name": att.original_filename,
+                 "kind": att.kind, "size_bytes": att.size_bytes,
+                 "slice_report": None}
+    m = geometry.measure_path(path, att.original_filename)
+    out["measurement"] = {
+        "ok": m.ok, "error": m.error, "kind": m.kind,
+        "size_mm": m.size_mm, "longest_mm": m.longest_mm,
+        "triangles": m.triangles, "objects": m.objects, "units": m.units,
+        "approximate": m.approximate, "sliced": m.sliced,
+        "fits": files_router._fit_verdicts(m.size_mm),
+    }
+    if m.sliced:
+        report = threemf.analyze(path)
+        out["slice_report"] = {
+            "ok": report.ok, "error": report.error,
+            "printer_model_id": report.printer_model_id,
+            "plate_indexes": report.plate_indexes,
+            "plate": files_router._plate_facts(report.plate),
+        }
+    return out
 
 
 @router.delete("/api/requests/{request_id}/attachments/{attachment_id}",

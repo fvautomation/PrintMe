@@ -71,6 +71,10 @@ class FileRead(BaseModel):
     quantity_per_print: int
     # Filament types on the selected plate, read back from the 3mf.
     materials: list[str] = []
+    # What ONE run of the selected plate costs (#44/#48) — `total_*` above are
+    # sums over every plate in the export, which no single print ever is.
+    plate_time_s: int | None = None
+    plate_weight_g: float | None = None
 
 
 class FileUpdate(BaseModel):

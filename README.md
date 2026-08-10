@@ -161,13 +161,26 @@ settings matter for that:
    `tray-clip.gcode.3mf`, `tray-clip_v2.gcode.3mf` and `tray-clip_plate_1.gcode.3mf`
    all land on *tray clip*, while `hinge_left` and `hinge_right` stay separate.
    Change the *Part* column on any file if a guess was wrong. **Folders** group
-   parts however you like — drag a part onto a folder, or use the folder select in
-   *Manage parts*. Folders are organisation only; no total reads them.
+   parts however you like — drag a part onto a folder, or use the folder select on
+   the part's own row. Folders are organisation only; no total reads them.
    The upload dialog can settle both up front: name the part there (or pick one
    from the list) and choose the folder, which defaults to whichever folder the
    tree is browsing. Leave it alone and you get the old behaviour — a part named
    after each file. A part that already exists keeps the folder it's in; the tree
    is where a part gets moved.
+   **Parts live in this table**, not in a dialog beside it: the grey row above each
+   set of revisions *is* the part, and the ✎ / ✕ on it rename, renumber, re-file or
+   delete it. *+ New part* is only for the other order of events — the part is
+   known (it has a number, it belongs in a folder) before anything is sliced for
+   it. A part with no revisions yet is still listed, so it can't get lost.
+   **Look inside a file** before printing it: the 🔍 on a row (or its thumbnail)
+   opens the plate preview Bambu Studio baked in, the size of what's on it
+   (W × D × H in mm, prime tower excluded), print time, filament, layer count, and
+   the profile it was sliced with — layer height, walls, infill, supports, brim,
+   temperatures. Multi-plate exports have a picture and a set of figures per
+   plate. It is read out of the stored file when you open it, so files uploaded
+   long before this existed show just as much. It is not a 3D viewer: a sliced
+   export contains no model mesh, only the rendered preview and the gcode.
 3. **Jobs** — add a file to a printer's queue, reorder freely, and **explicitly
    Start** (nothing auto-starts). On `FINISH` the job is logged success and the
    plate's object count is credited to the part; on `FAILED` the error is logged.
@@ -175,6 +188,11 @@ settings matter for that:
    it to another printer or back to the general queue, and the general queue's
    *Assign to…* sends it out again. A print that is already running stays on its
    machine — cancel it first.
+   Every queued row carries **how long it will take and what it prints in** —
+   the slicer's estimate for *that job's plate*, not the file's all-plate total —
+   and each queue heads with its own total ("5 queued · 12h 40m"), so print order
+   can be chosen on time and spools instead of on file names. A job whose file was
+   never sliced has no estimate, so a total containing one reads as `12h 40m+`.
 4. **Log book** (bottom of the Jobs page) — every print the machines run, not
    just PrintMe's own. A print started from Bambu Studio, Bambu Handy or the
    printer's touchscreen is adopted from telemetry and logged too, tagged
@@ -204,6 +222,11 @@ settings matter for that:
    a date range (the range lives in the page URL, so it can be bookmarked).
    External prints count toward machine time and filament; they only add to
    parts produced when they matched a library file.
+   A print that **isn't filed against a part** still shows up, under the name of
+   the file it printed (or the name the printer gave the task), marked *not filed*
+   at the end of both part tables — with a tile counting how many there are. It
+   ran, so it's on the page; say what it made from the Jobs log book and it moves
+   up into that part's own row.
 6. **Reports** — the same numbers for *a period you choose* and *the parts you
    pick*: a stacked-bar (or line) chart over days/weeks/months, totals per part,
    and a CSV export. Prints land in the period they finished in. The current
@@ -220,9 +243,24 @@ settings matter for that:
      then approve the request against that file. The approve dialog lists the
      attachments for exactly that reason.
 
+   **The approve dialog measures what was attached**, because a filename says
+   nothing about the object and the two questions in front of the approver are
+   "how urgent" and "which machine". For every attachment it shows the bounding
+   box in millimetres and which printer models that fits (build volumes are a
+   reference table in `printers/hardware.py` — add a model there if you add one to
+   the Printers page). STL and 3MF are measured exactly, and 3MF honours the units
+   and build transforms the file declares. STEP has no mesh to measure, so its box
+   is taken from the CAD geometry's own coordinates and shown as *about*. An
+   attachment that is itself a **sliced** `.gcode.3mf` gets the full treatment
+   instead — print time, filament, and the whole slicer profile, the same report
+   the Files page shows. The dialog also states the machine time an approval
+   commits ("About 21h 20m of machine time (1h 47m a plate)").
+
    Attachments are kept apart from the print library on purpose — a STEP file
    can never be mistaken for something a printer could run. Staff (and the
    person who sent it) can download an attachment at any time; nobody else can.
+   *Measuring* one is staff-only: it reads the whole file off disk, and it is the
+   approver's question.
    Files can be added or removed while a request is still pending, and are
    frozen once it's approved or rejected.
 

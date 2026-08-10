@@ -48,10 +48,14 @@
     <h2>Approve &amp; queue</h2>
     <div id="approve-what" class="muted"></div>
     <!-- Attached design files, if any: download, slice, upload the .gcode.3mf
-         on /files, then come back and pick it below. -->
+         on /files, then come back and pick it below. Each one is measured under
+         its own row (#48) — an approver deciding priority and which machine gets
+         it needs the object's size, and for a sliced upload its print time and
+         profile too, none of which the request itself says. -->
     <div id="approve-attached" style="display:none">
       <div class="attached-head">Attached by the requester — slice these first:</div>
       <ul id="ap-atts" class="picked"></ul>
+      <div id="ap-analysis"></div>
     </div>
     <label>File to print<select name="file_id" id="ap-file" required></select></label>
     <div class="two">
@@ -94,9 +98,26 @@ dialog{width:440px}
 .att:hover{border-color:var(--accent)}
 .att .kind{color:var(--muted);text-transform:uppercase;font-size:10px;letter-spacing:.03em}
 
+/* Measured facts about an attached design file (#48). Staff only — a requester
+   sees their own file listed, not a report on it. */
+.anal{border:1px solid var(--border);border-radius:8px;background:var(--panel-2);
+      padding:8px 10px;margin:6px 0;font-size:12px}
+.anal .anal-name{font-weight:600;overflow-wrap:anywhere}
+.anal dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:6px 0 0}
+.anal dt{color:var(--muted)}
+.anal dd{margin:0}
+.anal .fits{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.fit{font-size:10px;padding:1px 7px;border-radius:999px;border:1px solid var(--border);background:var(--panel)}
+.fit.yes{color:#86efac;border-color:var(--accent)}
+.fit.no{color:#fca5a5;border-color:var(--danger)}
+.anal .approx{color:var(--muted);font-style:italic}
+.anal-err{color:#fca5a5}
+
 @media (max-width:640px){
   .reqbtns{justify-content:flex-start}
   dialog{width:auto}
+  .anal dl{grid-template-columns:1fr}
+  .anal dt{margin-top:4px}
 }
 </style>
 {% endblock %}
@@ -272,6 +293,12 @@ function apMath(){
   const made=runs*per, diff=made-approveQty;
   let t=`${per} per plate — ${runs} run${runs===1?'':'s'} makes ${made} of the ${approveQty} requested`;
   t += diff>0 ? `, ${diff} spare.` : diff<0 ? `, ${-diff} short.` : '.';
+  // How much machine time this approval commits (#48) — the figure that decides
+  // whether it goes in now or behind the queue that's already there. Per plate
+  // run, not the file's all-plate total, which no single print ever is.
+  const o=document.getElementById('ap-file').selectedOptions[0];
+  const each=+((o&&o.dataset.time)||0);
+  if(each) t+=` About ${fmtDur(each*runs)} of machine time (${fmtDur(each)} a plate).`;
   if(runs>=MAX_COPIES && Math.ceil(approveQty/per)>MAX_COPIES)
     t+=` ${MAX_COPIES} runs is the most one approval can queue — queue the rest from Jobs.`;
   document.getElementById('ap-math').textContent=t;
@@ -279,6 +306,77 @@ function apMath(){
 document.getElementById('ap-round').onchange=apRecalc;
 document.getElementById('ap-file').onchange=apRecalc;
 document.getElementById('ap-copies').oninput=apMath;
+
+// --- What was attached, measured (#48) --------------------------------------
+// The approver's two open questions are "how urgent is this" and "which machine
+// does it go on", and the request answers neither: a STEP name says nothing about
+// how big the part is. So the server measures the file — a bounding box in mm,
+// and which printer models that fits — and a sliced .3mf gets the whole slicer
+// profile as well, the same report the Files page shows (#47).
+const fmtDur=s=>{ if(!s) return '—';
+  const h=Math.floor(s/3600), m=Math.round(s%3600/60);
+  return h?`${h}h ${m}m`:`${m}m`; };
+const dims=a=>(a&&a.length)?a.map(v=>(+v).toFixed(1)).join(' × ')+' mm':'—';
+
+function fitChips(fits){
+  const known=(fits||[]).filter(x=>x.fits!==null);
+  if(!known.length) return '';
+  return `<div class="fits">`+known.map(x=>
+    `<span class="fit ${x.fits?'yes':'no'}" title="${esc(x.model)} build volume ${
+      x.volume_mm.join(' × ')} mm">${x.fits?'✓':'✗'} ${esc(x.model)}</span>`).join('')+`</div>`;
+}
+
+function analysisHtml(a){
+  const m=a.measurement||{}, rows=[];
+  if(m.ok){
+    rows.push(['Size', dims(m.size_mm)+(m.approximate
+      ? ' <span class="approx">(about — measured from the CAD geometry)</span>' : '')]);
+    if(m.units && m.units!=='mm') rows.push(['File units', esc(m.units)]);
+    if(m.objects) rows.push(['Bodies', esc(m.objects)]);
+    if(m.triangles) rows.push(['Triangles', m.triangles.toLocaleString()]);
+  }
+  // A sliced export is a print, not just a shape: it knows its own time,
+  // filament and profile, so those lead and the bounding box is a footnote.
+  const p=a.slice_report && a.slice_report.ok ? a.slice_report.plate : null;
+  if(p){
+    rows.unshift(['Print time', fmtDur(p.prediction_s)],
+      ['Filament', p.weight_g!=null?(+p.weight_g).toFixed(1)+' g':'—'],
+      ['On the plate', `${p.object_count||'—'} object${p.object_count===1?'':'s'}`
+        + (p.size_mm?` · ${dims(p.size_mm)}`:'')]);
+    (p.settings||[]).forEach(s=>rows.push([esc(s.label), esc(s.value)]));
+  }
+  const body=m.ok||p
+    ? `<dl>${rows.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`
+      + fitChips(p?p.fits:m.fits)
+    : `<div class="anal-err">Couldn't measure it: ${esc(m.error||'unreadable file')}. `
+      + `Download it and open it in the slicer.</div>`;
+  return `<div class="anal"><div class="anal-name">${esc(a.name)} `
+    + `<span class="muted">${esc(fmtSize(a.size_bytes))}</span></div>${body}</div>`;
+}
+
+// Sequential, and only for the dialog that's open: measuring reads the whole
+// file off disk, and five attachments at once on a 200 MB STEP is a stampede.
+async function loadAnalysis(r, host){
+  host.innerHTML='';
+  for(const a of (r.attachments||[])){
+    // Checked each time round, before anything is added: the dialog may have
+    // been closed and reopened on another request while an await was in flight,
+    // and this loop must not append that request's report to it.
+    if(approveId!==r.id) return;
+    const slot=document.createElement('div');
+    slot.className='anal';
+    slot.innerHTML=`<div class="anal-name">${esc(a.original_filename)}</div>`
+      +`<div class="muted">Measuring…</div>`;
+    host.appendChild(slot);
+    try{
+      const data=await api(`/api/requests/${r.id}/attachments/${a.id}/analysis`);
+      slot.outerHTML=analysisHtml(data);
+    }catch(e){
+      slot.innerHTML=`<div class="anal-name">${esc(a.original_filename)}</div>`
+        +`<div class="anal-err">${esc(e.message)}</div>`;
+    }
+  }
+}
 
 function openApprove(r){
   approveId=r.id; approveQty=r.quantity||1;
@@ -292,13 +390,19 @@ function openApprove(r){
     `<li><a class="att" href="/api/requests/${esc(r.id)}/attachments/${esc(a.id)}" download>`
     +`<span class="kind">${esc(a.kind)}</span>${esc(a.original_filename)}</a>`
     +`<span class="muted">${esc(fmtSize(a.size_bytes))}</span></li>`).join('');
+  // Fire and forget: the dialog is usable while the files are being measured,
+  // and a slow STEP shouldn't hold the approve form closed.
+  if(atts.length) loadAnalysis(r, document.getElementById('ap-analysis'));
+  else document.getElementById('ap-analysis').innerHTML='';
   const vf=files.filter(f=>f.verified);
   // Prefer files linked to the requested part.
   vf.sort((a,b)=> (b.part_id===r.part_id) - (a.part_id===r.part_id));
   // data-per: parts on one plate of that file, which is what turns the
-  // requested part count into plate runs.
+  // requested part count into plate runs. data-time: what one of those runs
+  // takes, so the dialog can say how much machine time is being committed (#48).
   document.getElementById('ap-file').innerHTML=vf.map(f=>
-    `<option value="${esc(f.id)}" data-per="${esc(f.quantity_per_print)}">${esc(f.original_filename)}</option>`).join('')
+    `<option value="${esc(f.id)}" data-per="${esc(f.quantity_per_print)}"`
+    +` data-time="${esc(f.plate_time_s??'')}">${esc(f.original_filename)}</option>`).join('')
     || '<option value="">No verified files — upload one first</option>';
   document.getElementById('ap-printer').innerHTML='<option value="">— General queue —</option>'
     +printers.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');

@@ -220,9 +220,11 @@ def test_matrix_rows_reconcile_with_the_per_printer_table(db, fixtures):
     p = service.printer_stats(db)[0]
     assert m["printer_totals"][0]["parts"] == p["parts_produced"]
     assert m["printer_totals"][0]["hours"] == p["print_hours"]
-    # The part-less print is its own row, last, so the hours still add up.
+    # The part-less print is its own row, last, so the hours still add up — and
+    # it is named after what actually ran rather than lumped as "unmatched" (#46).
     assert m["rows"][-1]["part_id"] is None
-    assert m["rows"][-1]["name"] == service.UNMATCHED_LABEL
+    assert m["rows"][-1]["unfiled"] is True
+    assert m["rows"][-1]["name"] == "mystery"
     assert m["rows"][-1]["totals"]["hours"] == 2.0
 
 
@@ -253,6 +255,116 @@ def test_matrix_honours_the_window(db, fixtures):
 
     m = service.printer_part_matrix(db, date(2026, 6, 1), date(2026, 6, 30))
     assert m["totals"]["parts"] == 3
+
+
+# --- prints with no part keep their identity (#46) ------------------------- #
+
+def _unfiled(db, printer, ended: datetime, *, file_id=None, name="mystery",
+             quantity=0, status=SUCCESS) -> Job:
+    """A print that ran but is credited to no part: an external one that matched
+    nothing, or a queue print of a file nobody has filed yet."""
+    job = Job(printer_id=printer.id, file_id=file_id, part_id=None, plate=1,
+              quantity=quantity, remote_name=name, source=SOURCE_EXTERNAL,
+              status=status, started_at=ended - timedelta(hours=1), ended_at=ended)
+    db.add(job)
+    db.commit()
+    return job
+
+
+def test_unfiled_prints_are_listed_under_the_file_they_printed(db, fixtures):
+    printer, part, pf = fixtures
+    _unfiled(db, printer, datetime(2026, 6, 10, 9, 0, 0), file_id=pf.id,
+             name="whatever the printer called it", quantity=2)
+
+    rows = [r for r in service.part_stats(db) if r["unfiled"]]
+    assert len(rows) == 1
+    # The *file* name, not the printer's task name: it's the name that leads
+    # back to something in the library.
+    assert rows[0]["name"] == "clip.gcode.3mf"
+    assert rows[0]["part_id"] is None and rows[0]["file_id"] == pf.id
+    assert rows[0]["produced"] == 2 and rows[0]["successful_prints"] == 1
+
+
+def test_unfiled_prints_of_one_file_are_one_row(db, fixtures):
+    """Thirty weekly prints of the same file are one line, not thirty."""
+    printer, part, pf = fixtures
+    for day in (10, 11, 12):
+        _unfiled(db, printer, datetime(2026, 6, day, 9, 0, 0), file_id=pf.id,
+                 quantity=2)
+    _unfiled(db, printer, datetime(2026, 6, 13, 9, 0, 0), file_id=pf.id,
+             status=FAILED)
+
+    rows = [r for r in service.part_stats(db) if r["unfiled"]]
+    assert len(rows) == 1
+    assert rows[0]["produced"] == 6
+    assert rows[0]["successful_prints"] == 3 and rows[0]["failed_prints"] == 1
+    assert rows[0]["last_printed"].startswith("2026-06-12T")
+
+
+def test_unfiled_prints_with_no_file_group_by_the_printers_name(db, fixtures):
+    """An adopted print that matched nothing has only the task name to go on —
+    and case is not a difference worth splitting a row over."""
+    printer, part, pf = fixtures
+    _unfiled(db, printer, datetime(2026, 6, 10, 9, 0, 0), name="Bracket jig")
+    _unfiled(db, printer, datetime(2026, 6, 11, 9, 0, 0), name="bracket jig")
+    _unfiled(db, printer, datetime(2026, 6, 12, 9, 0, 0), name="something else")
+
+    rows = [r for r in service.part_stats(db) if r["unfiled"]]
+    assert sorted(r["name"] for r in rows) == ["Bracket jig", "something else"]
+
+
+def test_a_queued_unfiled_job_is_not_production(db, fixtures):
+    """Intent is not history: an all-zero row would read as a print that made
+    nothing, when nothing has run at all."""
+    printer, part, pf = fixtures
+    db.add(Job(printer_id=printer.id, file_id=pf.id, part_id=None, plate=1,
+               quantity=2, remote_name="clip.gcode.3mf", status=QUEUED))
+    db.commit()
+
+    assert [r for r in service.part_stats(db) if r["unfiled"]] == []
+
+
+def test_unfiled_rows_come_after_the_parts(db, fixtures):
+    printer, part, pf = fixtures
+    _success(db, printer, part, pf.id, datetime(2026, 6, 10, 9, 0, 0))
+    _unfiled(db, printer, datetime(2026, 6, 11, 9, 0, 0), name="mystery",
+             quantity=99)   # more "produced" than the part, still listed after
+
+    rows = service.part_stats(db)
+    assert [r["unfiled"] for r in rows] == [False, True]
+
+
+def test_unfiled_prints_honour_the_window(db, fixtures):
+    printer, part, pf = fixtures
+    _unfiled(db, printer, datetime(2026, 6, 10, 9, 0, 0), name="mystery")
+    _unfiled(db, printer, datetime(2026, 7, 24, 9, 0, 0), name="mystery")
+
+    june = service.unfiled_stats(db, date(2026, 6, 1), date(2026, 6, 30))
+    assert len(june) == 1 and june[0]["successful_prints"] == 1
+
+
+def test_matrix_gives_each_unfiled_file_its_own_row(db, fixtures):
+    printer, part, pf = fixtures
+    _success(db, printer, part, pf.id, datetime(2026, 6, 10, 9, 0, 0))
+    _unfiled(db, printer, datetime(2026, 6, 11, 9, 0, 0), file_id=pf.id)
+    _unfiled(db, printer, datetime(2026, 6, 12, 9, 0, 0), name="mystery")
+
+    m = service.printer_part_matrix(db)
+    assert [(r["name"], r["unfiled"]) for r in m["rows"]] == [
+        ("Bracket", False), ("clip.gcode.3mf", True), ("mystery", True)]
+    # …and the hours still reconcile with the per-printer table, which is what
+    # the single lumped row was there for.
+    assert m["printer_totals"][0]["hours"] == service.printer_stats(db)[0]["print_hours"]
+
+
+def test_summary_counts_prints_still_waiting_to_be_filed(db, fixtures):
+    printer, part, pf = fixtures
+    _success(db, printer, part, pf.id, datetime(2026, 6, 10, 9, 0, 0))
+    _unfiled(db, printer, datetime(2026, 6, 11, 9, 0, 0), name="mystery")
+    _unfiled(db, printer, datetime(2026, 6, 12, 9, 0, 0), name="mystery",
+             status=FAILED)
+
+    assert service.summary(db)["total_unfiled"] == 2
 
 
 def test_matrix_with_no_printers_is_empty_not_an_error(db):

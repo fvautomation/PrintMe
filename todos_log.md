@@ -97,6 +97,44 @@ batch-4 and 2026-08-05 collisions, resolved the same way.
 Consciously not built. Not blockers — promote one back to `todos.md` if it starts
 actually hurting.
 
+- **No 3D model viewer, and no gcode preview** (#47). The inspector shows the
+  plate image Bambu Studio baked into the export, because that is what a sliced
+  `.gcode.3mf` contains: `3D/3dmodel.model` in a *sliced* export is a stub, so
+  there is no mesh to render, and the only other geometry in the file is the
+  toolpath itself. A real viewer means either shipping a WebGL renderer and
+  parsing the gcode into layers in the browser, or asking requesters to attach
+  the un-sliced project too. The baked preview, the bounding box and the settings
+  sheet answer "is this the right file, sliced the right way?", which was the ask.
+- **Reports still show unfiled prints as one aggregated series** (#46). Stats
+  names them per file because those are *tables*; a report is a chart with one
+  line per part, and thirty unfiled files would be thirty lines. The Reports page
+  keeps its single opt-in "Unmatched prints" series, whose key is `part_id: None`
+  — splitting it would need a series key that isn't a part id, carried through the
+  chart, the CSV and the part picker. Stats is where the question "what is that
+  time?" gets answered.
+- **Assigning a part to a *file* does not retro-credit that file's past prints**
+  (#46). Those prints now show up under the file's name in Stats, so they can be
+  found; moving them onto the part is still per-print, from the log-book editor,
+  where the *"also file the other N of this the same way"* checkbox does the whole
+  batch in one go. Doing it automatically on the Files page would silently rewrite
+  history from a dropdown two pages away, and #35 already settled that filing a
+  print is a judgement about that print.
+- **The build-volume fit check is a reference table, not a measurement** (#48).
+  `printers/hardware.py` holds published volumes per model because the LAN
+  protocol has no build-volume field; a printer whose model isn't in the table
+  gets no verdict rather than a wrong one. It also only rotates in the plate
+  plane — laying a tall part on its side changes what supports it needs, which is
+  a slicing decision, not a fit.
+- **A STEP attachment's size is approximate** (#48). STEP is boundary
+  representation with no mesh, so the box is taken over the file's explicit
+  `CARTESIAN_POINT` coordinates; spline control points can sit outside the surface
+  they define. Exact would mean a CAD kernel (OpenCascade) in the image, for a
+  figure the approver only needs to the nearest few millimetres. Shown as "about".
+- **Queue totals are a floor, not a promise** (#44). A queued job whose file was
+  never sliced has no estimate, so a queue containing one shows `12h 40m+` rather
+  than quietly under-reporting. Actual-vs-estimate tracking (learning that this
+  printer runs 8% over its slice estimate) was considered and skipped.
+
 - **An approval that can't cover the whole request isn't tracked as partly
   filled** (#42). A request may ask for 10,000 parts but one approval queues at
   most `MAX_COPIES` (500) plate runs, and the decision note says how far that

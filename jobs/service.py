@@ -8,8 +8,12 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 from datetime import date, datetime, time, timedelta
+# `sleep` by name, not `import time`: this module imports `datetime.time` above,
+# which shadows the module, so `time.sleep(...)` is an AttributeError rather than
+# a pause — and the one caller is the FAILED-state recovery in start_job, which
+# only runs when a printer is already unhappy.
+from time import sleep
 from typing import NamedTuple
 
 from sqlalchemy import func, select
@@ -19,6 +23,7 @@ from files import service as files_service
 from files.models import Part, PrintFile
 from files.schemas import PartCreate
 from files.service import stored_path
+from files.threemf import materials_of, plate_of
 from jobs.models import (
     ACTIVE_STATES,
     CANCELLED,
@@ -109,6 +114,38 @@ def active_job_for_printer(db: Session, printer_id: int) -> Job | None:
         select(Job).where(Job.printer_id == printer_id,
                           Job.status.in_(ACTIVE_STATES))
     )
+
+
+# --- what a queued job will cost (#44) ---
+class PlateEstimate(NamedTuple):
+    """The slicer's figures for the plate a job will actually run.
+
+    Read off *the job's* plate, not the file's selected plate and not the file's
+    all-plate totals: plate 2 of a project is a different print time and often a
+    different filament, and both numbers are what the queue gets ordered on.
+    Every field may be None/empty — the file may be unverified, or already
+    deleted, and an unknown duration is not a zero one.
+    """
+    time_s: int | None
+    weight_g: float | None
+    materials: list[str]
+
+
+def plate_estimate(pf: PrintFile | None, plate: int) -> PlateEstimate:
+    """Estimated time / weight / filament types for one run of `plate`."""
+    if pf is None:
+        return PlateEstimate(None, None, [])
+    plates = json.loads(pf.plates_json) if pf.plates_json else []
+    mats = materials_of(plates, plate)
+    target = plate_of(plates, plate)
+    if target is None:
+        # No slice info for that index: an unverified file (nothing parsed), or a
+        # plate number typed in by hand. The file's totals are the best answer
+        # left, and for the single-plate export that is the normal case they are
+        # the same numbers.
+        return PlateEstimate(pf.total_time_s or None, pf.total_weight_g or None, mats)
+    return PlateEstimate(target.get("prediction_s") or None,
+                         target.get("weight_g") or None, mats)
 
 
 # --- create / queue management ---
@@ -389,7 +426,7 @@ def start_job(db: Session, job: Job, force: bool = False) -> Job:
         logger.info("job %s: printer in FAILED state, sending clean_print_error",
                     job.id)
         client.clean_print_error()
-        time.sleep(2.0)
+        sleep(2.0)
 
     # 2. Transfer the file to the SD card (blocking).
     job.status = STARTING

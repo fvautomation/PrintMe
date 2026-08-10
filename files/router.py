@@ -19,7 +19,7 @@ from auth.permissions import require_operator, require_requester
 from core.config import settings
 from core.database import get_db
 from core.templates import templates
-from files import service
+from files import service, threemf
 from files.schemas import (
     FileRead,
     FileUpdate,
@@ -31,6 +31,7 @@ from files.schemas import (
     PartUpdate,
     TransferRequest,
 )
+from printers import hardware
 from printers import service as printer_service
 from printers.ftp_client import upload as ftp_upload
 
@@ -138,14 +139,99 @@ def api_delete_file(file_id: int, db: Session = Depends(get_db)):
         raise HTTPException(409, str(exc))
 
 
+@router.get("/api/files/{file_id}/analysis",
+            dependencies=[Depends(require_operator)])
+def api_analysis(file_id: int, plate: int | None = None,
+                 db: Session = Depends(get_db)):
+    """Everything readable out of the stored 3mf, for one plate (#47).
+
+    The answer to "can I see what's in this file before I print it?": the plate's
+    preview (see the thumbnail route), what's on it and how big, and the slicer
+    settings it was exported with. Read from disk on demand — none of it is
+    stored, because none of it is queried.
+    """
+    pf = service.get_file(db, file_id)
+    if not pf:
+        raise HTTPException(404, "File not found")
+    if not pf.verified:
+        # Nothing was parsed out of it, so there is nothing to show. The verify
+        # error is the useful answer here, and the row already carries it.
+        return {"ok": False, "error": pf.verify_error or "file failed verification",
+                "file": _file_facts(pf), "plate": None, "plate_indexes": []}
+    report = threemf.analyze(service.stored_path(pf), plate)
+    return {
+        "ok": report.ok,
+        "error": report.error,
+        "file": _file_facts(pf),
+        "sliced_with": report.client_version,
+        "printer_model_id": report.printer_model_id,
+        "plate_indexes": report.plate_indexes,
+        "plate": _plate_facts(report.plate),
+    }
+
+
+def _file_facts(pf) -> dict:
+    return {"id": pf.id, "name": pf.original_filename, "verified": pf.verified,
+            "size_bytes": pf.size_bytes, "plate_count": pf.plate_count,
+            "selected_plate": pf.selected_plate,
+            "quantity_per_print": pf.quantity_per_print,
+            "uploaded_at": pf.uploaded_at, "sha256": pf.sha256}
+
+
+def _plate_facts(plate) -> dict | None:
+    """Serialize a PlateReport. Tuples become lists on the way to JSON anyway;
+    they're spelled out here so the field names travel with them."""
+    if plate is None:
+        return None
+    return {
+        "index": plate.index,
+        "prediction_s": plate.prediction_s,
+        "weight_g": plate.weight_g,
+        "object_count": plate.object_count,
+        "objects": [{"name": o.name, "size_mm": o.size_mm,
+                     "layer_height": o.layer_height} for o in plate.objects],
+        "filaments": plate.filaments,
+        "footprint_mm": plate.footprint_mm,
+        "bed_footprint_mm": plate.bed_footprint_mm,
+        "size_mm": plate.size_mm,
+        "height_mm": plate.height_mm,
+        "layers": plate.layers,
+        "bed_type": plate.bed_type,
+        "nozzle_mm": plate.nozzle_mm,
+        "supports": plate.supports,
+        # Presentation-ready pairs; the labels are the API's, not the page's, so
+        # the settings sheet stays one list to add to.
+        "settings": [{"label": label, "value": value}
+                     for label, value in plate.settings],
+        "fits": _fit_verdicts(plate.size_mm),
+    }
+
+
+def _fit_verdicts(size_mm) -> list[dict]:
+    """Which printer models a part this size fits (#48).
+
+    By model, not by printer: the answer is a property of the machine type, and
+    listing it per model keeps it short when there are six of one kind.
+    """
+    if not size_mm:
+        return []
+    return [{"model": model, "volume_mm": volume,
+             "fits": hardware.fits(model, size_mm)}
+            for model, volume in sorted(hardware.BUILD_VOLUMES.items())]
+
+
 @router.get("/api/files/{file_id}/thumbnail",
             dependencies=[Depends(require_operator)])
-def api_thumbnail(file_id: int, db: Session = Depends(get_db)):
+def api_thumbnail(file_id: int, plate: int | None = None,
+                  db: Session = Depends(get_db)):
+    """The plate's rendered preview. `plate` picks which one (#47) — a
+    multi-plate export has a picture per plate and they are different prints."""
     pf = service.get_file(db, file_id)
     if not pf:
         raise HTTPException(404, "File not found")
     plates = service.plates_detail(pf)
-    thumb = plates[0].get("thumbnail") if plates else None
+    chosen = threemf.plate_of(plates, plate) or (plates[0] if plates else None)
+    thumb = chosen.get("thumbnail") if chosen else None
     if not thumb:
         raise HTTPException(404, "No thumbnail")
     try:

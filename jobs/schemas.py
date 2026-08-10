@@ -79,6 +79,16 @@ class JobRead(BaseModel):
     filament_used_g: float | None = None
     # Filament type to display: hand-entered, else the file's, else the part's.
     material_label: str | None = None
+    # Every filament type the job's own plate uses (#44) — a queue row has to say
+    # what needs loading, and a multi-material plate needs more than one name.
+    materials: list[str] = []
+    # The slicer's prediction for one run of this job's plate, in seconds (#44):
+    # how long this print will take, which is what the queue is ordered on. None
+    # when nothing was parsed (unverified file) or the file is gone.
+    estimated_time_s: int | None = None
+    # Grams the slicer expects that plate to use. Not the log-book figure —
+    # `filament_used_g` is what a finished print is credited with.
+    estimated_filament_g: float | None = None
     # Wall-clock seconds the print ran, once it has finished.
     duration_s: int | None = None
     # Filaments this queued job needs that aren't loaded in any AMS tray.
