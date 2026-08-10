@@ -85,6 +85,19 @@ def test_operator_can_approve_a_request(client_as):
     assert r.json()["status"] == "approved"
 
 
+def test_approve_never_picks_a_file_for_you(client_as):
+    """The API has no default file, so a dialog that forgets to make the operator
+    choose fails loudly instead of queueing whatever was first in the list — the
+    bug that put unrelated prints in the queue for attachment requests."""
+    requester = client_as(REQUESTER, username="req-nofile")
+    rid = requester.post("/api/requests",
+                         json={"part_text": "gadget", "quantity": 1}).json()["id"]
+    op = client_as(OPERATOR, username="op-nofile")
+    assert op.post(f"/api/requests/{rid}/approve", json={}).status_code == 422
+    assert op.post(f"/api/requests/{rid}/approve",
+                   json={"file_id": None}).status_code == 422
+
+
 def test_operator_can_reject_a_request(client_as):
     requester = client_as(REQUESTER, username="req-g")
     rid = requester.post("/api/requests",

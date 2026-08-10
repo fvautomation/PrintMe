@@ -167,8 +167,14 @@ def approve(db: Session, req: PartRequest, decider_id: int,
         detail = f" That's {made} of the {req.quantity} requested."
     elif per_print > 1:
         detail = f" {made} parts at {per_print} per plate."
+    # Name the file. "Queued 3× to the general queue" is not checkable by anyone:
+    # the requester cannot see the library and the approver has already moved on,
+    # so a print queued against the wrong file reads exactly like a right one
+    # until it comes off the plate. The filename is the one thing that makes the
+    # decision auditable from the request row itself.
     req.decision_note = (
-        f"Queued {len(jobs)}× to the {where}.{detail}" + (f" {note}" if note else "")
+        f"Queued {len(jobs)}× of {pf.original_filename} to the {where}.{detail}"
+        + (f" {note}" if note else "")
     )
     db.commit()
     db.refresh(req)

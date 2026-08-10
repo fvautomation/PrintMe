@@ -191,6 +191,35 @@ def test_approve_unverified_file_rejected(db, part):
         service.approve(db, r, 1, ApproveRequest(file_id=bad.id))
 
 
+# --- which file actually got queued ---------------------------------------- #
+# The approve dialog used to leave the browser's default selection — the first
+# option — standing, and for an attachment request (no part) the sort put files
+# with *no* part on top, above the one the operator had just sliced and uploaded.
+# Approving without touching the dropdown queued something unrelated. The dialog
+# now pre-selects nothing; these pin the two server-side halves of that.
+
+def test_the_decision_note_names_the_file_that_was_queued(db, part, pf):
+    """Otherwise a print queued against the wrong file reads exactly like a
+    right one: the requester can't see the library, and "Queued 3×" is not
+    checkable by anybody afterwards."""
+    r = service.create_request(db, None, RequestCreate(part_id=part.id, quantity=3))
+    service.approve(db, r, 1, ApproveRequest(file_id=pf.id))
+    assert "clip.gcode.3mf" in r.decision_note
+
+
+def test_a_request_may_be_filled_by_a_file_for_any_part(db, part, pf):
+    """Deliberately unconstrained, and the reason the fix is in the dialog rather
+    than here: an attachment request has no part at all, and the file sliced for
+    it gets a part auto-named after the upload, which matches nothing."""
+    other = Part(name="Something else")
+    db.add(other)
+    db.commit()
+    r = service.create_request(db, None, RequestCreate(part_id=other.id))
+    service.approve(db, r, 1, ApproveRequest(file_id=pf.id))
+    assert r.status == APPROVED
+    assert jobs_service.backlog(db)[0].file_id == pf.id
+
+
 def test_reject_sets_status_and_note(db, part):
     r = service.create_request(db, None, RequestCreate(part_id=part.id))
     service.reject(db, r, decider_id=1, note="not now")

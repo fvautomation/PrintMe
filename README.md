@@ -243,6 +243,12 @@ settings matter for that:
      then approve the request against that file. The approve dialog lists the
      attachments for exactly that reason.
 
+   **Approving always names a file explicitly** — nothing is pre-selected. Files
+   for the requested part are grouped first when the request picked one; an
+   attachment request has no part, so the list is newest-upload-first, which puts
+   the file you just sliced for it at the top. The decision note records which
+   file was queued, so the choice is checkable afterwards from the request row.
+
    **The approve dialog measures what was attached**, because a filename says
    nothing about the object and the two questions in front of the approver are
    "how urgent" and "which machine". For every attachment it shows the bounding

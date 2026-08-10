@@ -57,7 +57,12 @@
       <ul id="ap-atts" class="picked"></ul>
       <div id="ap-analysis"></div>
     </div>
+    <!-- Nothing is pre-selected on purpose: a defaulted file is a file nobody
+         chose, and for an attachment request the default used to be an
+         unrelated one. `required` + an empty placeholder value is what makes the
+         browser refuse to submit until the operator has actually picked. -->
     <label>File to print<select name="file_id" id="ap-file" required></select></label>
+    <p class="muted hint" id="ap-file-hint"></p>
     <div class="two">
       <label>Queue on<select name="printer_id" id="ap-printer"></select></label>
       <!-- The request is a part count; the queue is plate runs. Rounding is a
@@ -276,8 +281,12 @@ let approveId=null, approveQty=1;
 // queue_requests.service.plate_runs() so the dialog shows the same arithmetic
 // the server would do, and the operator can see what they're agreeing to
 // before they send it — the number in the box is what actually gets queued.
-function apPerPlate(){
+const apChosen=()=>{
   const o=document.getElementById('ap-file').selectedOptions[0];
+  return (o && o.value) ? o : null;      // the placeholder is not a choice
+};
+function apPerPlate(){
+  const o=apChosen();
   return Math.max(1, +(o&&o.dataset.per)||1);
 }
 function apRecalc(){
@@ -288,6 +297,13 @@ function apRecalc(){
   apMath();
 }
 function apMath(){
+  // Until a file is picked there is no arithmetic to show: the plate size is a
+  // property of the file, and "1 per plate" would be a guess presented as fact.
+  if(!apChosen()){
+    document.getElementById('ap-math').textContent=
+      'Pick the file to print — the plate size decides how many runs this takes.';
+    return;
+  }
   const per=apPerPlate();
   const runs=Math.max(1,+document.getElementById('ap-copies').value||1);
   const made=runs*per, diff=made-approveQty;
@@ -296,7 +312,7 @@ function apMath(){
   // How much machine time this approval commits (#48) — the figure that decides
   // whether it goes in now or behind the queue that's already there. Per plate
   // run, not the file's all-plate total, which no single print ever is.
-  const o=document.getElementById('ap-file').selectedOptions[0];
+  const o=apChosen();
   const each=+((o&&o.dataset.time)||0);
   if(each) t+=` About ${fmtDur(each*runs)} of machine time (${fmtDur(each)} a plate).`;
   if(runs>=MAX_COPIES && Math.ceil(approveQty/per)>MAX_COPIES)
@@ -394,16 +410,43 @@ function openApprove(r){
   // and a slow STEP shouldn't hold the approve form closed.
   if(atts.length) loadAnalysis(r, document.getElementById('ap-analysis'));
   else document.getElementById('ap-analysis').innerHTML='';
+  // Which file gets queued. This list used to be sorted "files for the requested
+  // part first" and left the browser's default selection — the first option —
+  // standing, so approving without touching the dropdown queued whatever was on
+  // top. For an attachment request that was actively wrong: the request has no
+  // part, so `f.part_id === r.part_id` matched every file with *no* part, and
+  // those sorted above the file the operator had just sliced and uploaded (which
+  // has a part, auto-named after it). Approve straight through and an unrelated
+  // print went to the queue.
+  //
+  // So: nothing is pre-selected, and the two groups are named. The placeholder
+  // carries an empty value, which makes the select's own `required` do the work.
   const vf=files.filter(f=>f.verified);
-  // Prefer files linked to the requested part.
-  vf.sort((a,b)=> (b.part_id===r.part_id) - (a.part_id===r.part_id));
-  // data-per: parts on one plate of that file, which is what turns the
-  // requested part count into plate runs. data-time: what one of those runs
-  // takes, so the dialog can say how much machine time is being committed (#48).
-  document.getElementById('ap-file').innerHTML=vf.map(f=>
-    `<option value="${esc(f.id)}" data-per="${esc(f.quantity_per_print)}"`
-    +` data-time="${esc(f.plate_time_s??'')}">${esc(f.original_filename)}</option>`).join('')
-    || '<option value="">No verified files — upload one first</option>';
+  const partName=id=>{ const p=parts.find(x=>x.id===id); return p?p.name:''; };
+  // data-per: parts on one plate of that file, which is what turns the requested
+  // part count into plate runs. data-time: what one of those runs takes, so the
+  // dialog can say how much machine time is being committed (#48).
+  const opt=f=>`<option value="${esc(f.id)}" data-per="${esc(f.quantity_per_print)}"`
+    +` data-time="${esc(f.plate_time_s??'')}">${esc(f.original_filename)}`
+    +`${f.part_id?' — '+esc(partName(f.part_id)):' — no part'}</option>`;
+  const forPart=r.part_id?vf.filter(f=>f.part_id===r.part_id):[];
+  const rest=vf.filter(f=>!forPart.includes(f));
+  let opts=`<option value="" selected>— pick the file to print —</option>`;
+  if(forPart.length) opts+=`<optgroup label="For ${esc(r.part_name||'this part')}">`
+    +forPart.map(opt).join('')+`</optgroup>`;
+  // /api/files comes back newest upload first, and for an attachment request
+  // that is exactly the ordering that helps: the file you want is the one you
+  // just sliced and uploaded.
+  if(rest.length) opts+=`<optgroup label="${forPart.length?'Everything else':'Newest uploads first'}">`
+    +rest.map(opt).join('')+`</optgroup>`;
+  document.getElementById('ap-file').innerHTML=vf.length?opts
+    : '<option value="">No verified files — upload one first</option>';
+  // The attachment flow has a step in the middle that is easy to forget, and
+  // forgetting it is what makes someone approve against the wrong file.
+  document.getElementById('ap-file-hint').textContent=atts.length
+    ? 'Attachments aren’t printable. Slice one, upload the .gcode.3mf on Files, '
+      + 'then pick it here — it will be at the top of the newest uploads.'
+    : '';
   document.getElementById('ap-printer').innerHTML='<option value="">— General queue —</option>'
     +printers.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   document.getElementById('ap-round').value='up';
