@@ -28,7 +28,8 @@
     <label>Or attach your file
       <input type="file" id="in-files" multiple accept=".step,.stp,.stl,.3mf">
     </label>
-    <p class="muted hint">STEP, STL or a Bambu Studio <code>.3mf</code> project — we'll slice it.</p>
+    <p class="muted hint">STEP, STL or a Bambu Studio <code>.3mf</code> project — we'll slice it.
+      Already sliced it yourself? Send the <code>.gcode.3mf</code> and we can print that as-is.</p>
     <ul id="file-list" class="picked"></ul>
     <!-- Parts, not prints (#42). How many plates that turns into is worked out
          at approval, when the file being printed is known. -->
@@ -47,13 +48,14 @@
   <form id="approve-form">
     <h2>Approve &amp; queue</h2>
     <div id="approve-what" class="muted"></div>
-    <!-- Attached design files, if any: download, slice, upload the .gcode.3mf
-         on /files, then come back and pick it below. Each one is measured under
-         its own row (#48) — an approver deciding priority and which machine gets
-         it needs the object's size, and for a sliced upload its print time and
-         profile too, none of which the request itself says. -->
+    <!-- Attached design files, if any. Each one is measured under its own row
+         (#48) — an approver deciding priority and which machine gets it needs
+         the object's size, and for a sliced upload its print time and profile
+         too, none of which the request itself says. That report is also where an
+         already-sliced file gets added to the library (#60); a STEP or STL still
+         has to be downloaded, sliced and uploaded on /files first. -->
     <div id="approve-attached" style="display:none">
-      <div class="attached-head">Attached by the requester — slice these first:</div>
+      <div class="attached-head">Attached by the requester:</div>
       <ul id="ap-atts" class="picked"></ul>
       <div id="ap-analysis"></div>
     </div>
@@ -117,6 +119,9 @@ dialog{width:440px}
 .fit.no{color:#fca5a5;border-color:var(--danger)}
 .anal .approx{color:var(--muted);font-style:italic}
 .anal-err{color:#fca5a5}
+/* The one-click route out of the report: an already-sliced attachment goes into
+   the library from here rather than via a download-and-re-upload (#60). */
+.anal-use{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
 
 @media (max-width:640px){
   .reqbtns{justify-content:flex-start}
@@ -135,7 +140,8 @@ const fmtDate=s=>s?new Date(s).toLocaleString():'—';
 
 document.getElementById('intro').textContent = STAFF
   ? 'Review incoming requests and approve them into the queue, or reject with a note. '
-    + 'An attached STEP/STL has to be sliced and uploaded on Files before it can be queued.'
+    + 'An attached .gcode.3mf can be added to the library and queued in one click; '
+    + 'a STEP or STL has to be sliced and uploaded on Files first.'
   : 'Ask for something we’ve printed before, or attach the STEP, STL or Bambu project '
     + 'you already have. Staff will review and queue it.';
 document.querySelector('.who-col').style.display = STAFF ? '' : 'none';
@@ -348,7 +354,7 @@ function fitChips(fits){
       x.volume_mm.join(' × ')} mm">${x.fits?'✓':'✗'} ${esc(x.model)}</span>`).join('')+`</div>`;
 }
 
-function analysisHtml(a){
+function analysisHtml(a, rid){
   const m=a.measurement||{}, rows=[];
   if(m.ok){
     rows.push(['Size', dims(m.size_mm)+(m.approximate
@@ -372,8 +378,18 @@ function analysisHtml(a){
       + fitChips(p?p.fits:m.fits)
     : `<div class="anal-err">Couldn't measure it: ${esc(m.error||'unreadable file')}. `
       + `Download it and open it in the slicer.</div>`;
+  // A sliced export needs no slicer trip, so don't send the approver on one:
+  // it can go into the library and be queued from right here (#60). Only for a
+  // slice the server could actually read — a project .3mf gets no button,
+  // because promoting it would be refused.
+  const usable=p
+    ? `<div class="anal-use"><button type="button" class="btn sm"`
+      + ` onclick="useAttachment(${esc(rid)},${esc(a.attachment_id)},this)">`
+      + `Add to library &amp; print this</button>`
+      + `<span class="muted">Already sliced — no slicer trip needed.</span></div>`
+    : '';
   return `<div class="anal"><div class="anal-name">${esc(a.name)} `
-    + `<span class="muted">${esc(fmtSize(a.size_bytes))}</span></div>${body}</div>`;
+    + `<span class="muted">${esc(fmtSize(a.size_bytes))}</span></div>${body}${usable}</div>`;
 }
 
 // Sequential, and only for the dialog that's open: measuring reads the whole
@@ -392,7 +408,7 @@ async function loadAnalysis(r, host){
     host.appendChild(slot);
     try{
       const data=await api(`/api/requests/${r.id}/attachments/${a.id}/analysis`);
-      slot.outerHTML=analysisHtml(data);
+      slot.outerHTML=analysisHtml(data, r.id);
     }catch(e){
       slot.innerHTML=`<div class="anal-name">${esc(a.original_filename)}</div>`
         +`<div class="anal-err">${esc(e.message)}</div>`;
@@ -400,44 +416,32 @@ async function loadAnalysis(r, host){
   }
 }
 
-function openApprove(r){
-  approveId=r.id; approveQty=r.quantity||1;
-  document.getElementById('approve-what').textContent=`Request: ${r.label}`;
-  // An attached STEP/STL isn't printable — the approve still needs a verified
-  // .gcode.3mf from the library. Surface the downloads here so the missing step
-  // (slice it, upload it on /files) is obvious rather than a dead end.
-  const atts=r.attachments||[];
-  document.getElementById('approve-attached').style.display=atts.length?'':'none';
-  document.getElementById('ap-atts').innerHTML=atts.map(a=>
-    `<li><a class="att" href="/api/requests/${esc(r.id)}/attachments/${esc(a.id)}" download>`
-    +`<span class="kind">${esc(a.kind)}</span>${esc(a.original_filename)}</a>`
-    +`<span class="muted">${esc(fmtSize(a.size_bytes))}</span></li>`).join('');
-  // Fire and forget: the dialog is usable while the files are being measured,
-  // and a slow STEP shouldn't hold the approve form closed.
-  if(atts.length) loadAnalysis(r, document.getElementById('ap-analysis'));
-  else document.getElementById('ap-analysis').innerHTML='';
-  // Which file gets queued. This list used to be sorted "files for the requested
-  // part first" and left the browser's default selection — the first option —
-  // standing, so approving without touching the dropdown queued whatever was on
-  // top. For an attachment request that was actively wrong: the request has no
-  // part, so `f.part_id === r.part_id` matched every file with *no* part, and
-  // those sorted above the file the operator had just sliced and uploaded (which
-  // has a part, auto-named after it). Approve straight through and an unrelated
-  // print went to the queue.
-  //
-  // So: nothing is pre-selected, and the two groups are named. The placeholder
-  // carries an empty value, which makes the select's own `required` do the work.
+// Which file gets queued. This list used to be sorted "files for the requested
+// part first" and left the browser's default selection — the first option —
+// standing, so approving without touching the dropdown queued whatever was on
+// top. For an attachment request that was actively wrong: the request has no
+// part, so `f.part_id === r.part_id` matched every file with *no* part, and
+// those sorted above the file the operator had just sliced and uploaded (which
+// has a part, auto-named after it). Approve straight through and an unrelated
+// print went to the queue.
+//
+// So: nothing is pre-selected, and the two groups are named. The placeholder
+// carries an empty value, which makes the select's own `required` do the work.
+// `selectedId` is the one exception, and it isn't a default — it's the file the
+// operator just added from an attachment, one click ago (#60).
+function fillApFile(r, selectedId){
   const vf=files.filter(f=>f.verified);
   const partName=id=>{ const p=parts.find(x=>x.id===id); return p?p.name:''; };
   // data-per: parts on one plate of that file, which is what turns the requested
   // part count into plate runs. data-time: what one of those runs takes, so the
   // dialog can say how much machine time is being committed (#48).
   const opt=f=>`<option value="${esc(f.id)}" data-per="${esc(f.quantity_per_print)}"`
-    +` data-time="${esc(f.plate_time_s??'')}">${esc(f.original_filename)}`
+    +` data-time="${esc(f.plate_time_s??'')}"${f.id===selectedId?' selected':''}>`
+    +`${esc(f.original_filename)}`
     +`${f.part_id?' — '+esc(partName(f.part_id)):' — no part'}</option>`;
   const forPart=r.part_id?vf.filter(f=>f.part_id===r.part_id):[];
   const rest=vf.filter(f=>!forPart.includes(f));
-  let opts=`<option value="" selected>— pick the file to print —</option>`;
+  let opts=`<option value=""${selectedId?'':' selected'}>— pick the file to print —</option>`;
   if(forPart.length) opts+=`<optgroup label="For ${esc(r.part_name||'this part')}">`
     +forPart.map(opt).join('')+`</optgroup>`;
   // /api/files comes back newest upload first, and for an attachment request
@@ -448,11 +452,55 @@ function openApprove(r){
   document.getElementById('ap-file').innerHTML=vf.length?opts
     : '<option value="">No verified files — upload one first</option>';
   // The attachment flow has a step in the middle that is easy to forget, and
-  // forgetting it is what makes someone approve against the wrong file.
-  document.getElementById('ap-file-hint').textContent=atts.length
-    ? 'Attachments aren’t printable. Slice one, upload the .gcode.3mf on Files, '
-      + 'then pick it here — it will be at the top of the newest uploads.'
+  // forgetting it is what makes someone approve against the wrong file. A sliced
+  // attachment doesn't have that step at all — its report carries the button.
+  document.getElementById('ap-file-hint').textContent=(r.attachments||[]).length
+    ? 'A sliced .gcode.3mf can be added to the library straight from the report '
+      + 'above. A STEP or STL has to be sliced and uploaded on Files first, then '
+      + 'picked here — it will be at the top of the newest uploads.'
     : '';
+}
+
+// One click from "the requester attached a sliced file" to "that file is in the
+// library and selected below" (#60). The bytes are already on the server and the
+// server has already read them to build the report — making an approver download
+// and re-upload the same sha256 was busywork with a wrong-file mistake in it.
+async function useAttachment(rid, aid, btn){
+  const err=document.getElementById('approve-error'); err.style.display='none';
+  btn.disabled=true; const was=btn.textContent; btn.textContent='Adding…';
+  try{
+    const pf=await api(`/api/requests/${rid}/attachments/${aid}/promote`,{method:'POST'});
+    files=await api('/api/files');      // the new revision has to be in the list
+    // The dialog may have been closed, or reopened on another request, while the
+    // upload was in flight — rebuilding its select then would be wrong.
+    if(approveId!==rid) return;
+    fillApFile(requests.find(x=>x.id===rid)||{id:rid}, pf.id);
+    apRecalc();
+    btn.textContent='In the library ✓';
+  }catch(ex){
+    err.textContent=ex.message; err.style.display='block';
+    btn.disabled=false; btn.textContent=was;
+  }
+}
+
+function openApprove(r){
+  approveId=r.id; approveQty=r.quantity||1;
+  document.getElementById('approve-what').textContent=`Request: ${r.label}`;
+  // An attached STEP/STL isn't printable — the approve still needs a verified
+  // .gcode.3mf from the library. Surface the downloads here so the missing step
+  // (slice it, upload it on /files) is obvious rather than a dead end. An
+  // attached .gcode.3mf skips that step: its report carries the button (#60).
+  const atts=r.attachments||[];
+  document.getElementById('approve-attached').style.display=atts.length?'':'none';
+  document.getElementById('ap-atts').innerHTML=atts.map(a=>
+    `<li><a class="att" href="/api/requests/${esc(r.id)}/attachments/${esc(a.id)}" download>`
+    +`<span class="kind">${esc(a.kind)}</span>${esc(a.original_filename)}</a>`
+    +`<span class="muted">${esc(fmtSize(a.size_bytes))}</span></li>`).join('');
+  // Fire and forget: the dialog is usable while the files are being measured,
+  // and a slow STEP shouldn't hold the approve form closed.
+  if(atts.length) loadAnalysis(r, document.getElementById('ap-analysis'));
+  else document.getElementById('ap-analysis').innerHTML='';
+  fillApFile(r, null);
   document.getElementById('ap-printer').innerHTML='<option value="">— General queue —</option>'
     +printers.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   document.getElementById('ap-round').value='up';

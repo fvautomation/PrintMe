@@ -22,6 +22,7 @@ from files import geometry, threemf
 # duplicating them is how the two quietly stop matching.
 from files import router as files_router
 from files.models import Part
+from files.schemas import FileRead
 from queue_requests import service
 from queue_requests.models import PENDING, PartRequest, RequestAttachment
 from queue_requests.schemas import (
@@ -290,6 +291,30 @@ def api_analyse_attachment(request_id: int, attachment_id: int,
             "plate": files_router._plate_facts(report.plate),
         }
     return out
+
+
+@router.post("/api/requests/{request_id}/attachments/{attachment_id}/promote",
+             response_model=FileRead, status_code=201,
+             dependencies=[Depends(require_operator)])
+def api_promote_attachment(request_id: int, attachment_id: int,
+                           db: Session = Depends(get_db)):
+    """Copy an already-sliced attachment into the file library (#60).
+
+    Staff only, and an approver's decision rather than an automatic one: a
+    requester attaching a `.gcode.3mf` should not be able to put a printable
+    revision in the library on their own, and the person answering for the print
+    is the one clicking this. The response is a `FileRead` so the approve dialog
+    can select the new file without reloading the page.
+
+    201 even when the bytes were already in the library: `save_upload` dedupes on
+    sha256, and "you already have this" is not a failure the approver has to do
+    anything about — the file they need is in the response either way.
+    """
+    req, att = _load(db, request_id, attachment_id)
+    try:
+        return service.promote_attachment(db, req, att)
+    except RequestError as exc:
+        raise HTTPException(400, str(exc))
 
 
 @router.delete("/api/requests/{request_id}/attachments/{attachment_id}",

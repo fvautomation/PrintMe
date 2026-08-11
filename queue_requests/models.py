@@ -11,7 +11,9 @@ Two ways to say what you want, and a request may use both:
   * **Attach the design you already have** — a STEP/STL/Bambu project lands in
     `RequestAttachment`. Nothing in the app can slice it, so this is a handoff:
     staff download it, slice it, upload the `.gcode.3mf` to the library, then
-    approve the request against that file.
+    approve the request against that file. If what was attached is *already* a
+    sliced `.gcode.3mf`, the approver skips the round trip — one click files it
+    into the library (`service.promote_attachment`, #60) and it can be queued.
 
 Package is named `queue_requests` (not `requests`) to avoid shadowing the PyPI
 `requests` library on the import path.
@@ -64,13 +66,16 @@ class PartRequest(Base):
 
 
 class RequestAttachment(Base):
-    """A source file a requester attached: STEP, STL, or a Bambu `.3mf` project.
+    """A source file a requester attached: STEP, STL, or a Bambu `.3mf`.
 
-    Not a `PrintFile`. Nothing here is verified, parsed, or printable — the app
-    has no slicer, so an attachment is an input to a human step. It lives in its
-    own table and its own directory (`settings.request_uploads_dir`) precisely
-    so it cannot be mistaken for a sliced revision: `files.service` only ever
-    looks at `print_files`, and the queue refuses to run anything else.
+    Not a `PrintFile`, whatever it turns out to hold. It lives in its own table
+    and its own directory (`settings.request_uploads_dir`) so it cannot be
+    mistaken for a sliced revision: `files.service` only ever looks at
+    `print_files`, and the queue refuses to run anything else. A STEP or STL is
+    an input to a human step, because the app has no slicer; a sliced
+    `.gcode.3mf` is printable, and the way it becomes printable *here* is by
+    being copied into the library on an approver's say-so
+    (`service.promote_attachment`), not by the queue reaching into this table.
 
     `stored_name` is a uuid plus the extension the allowlist matched, never the
     uploader's own name — `original_filename` keeps that, for display and for
@@ -92,8 +97,18 @@ class RequestAttachment(Base):
 
     @property
     def kind(self) -> str:
-        """Short label for the UI: "step", "stl", or "3mf project"."""
-        ext = self.original_filename.rsplit(".", 1)[-1].lower()
+        """Short label for the UI: "step", "stl", "3mf project", "sliced 3mf".
+
+        Name-based, so it's free — the inbox lists every attachment and reading
+        each one off disk to classify it is not worth a chip label. A `.3mf` is
+        called a project unless the double extension says otherwise, which is
+        the pessimistic way round: a mislabelled project reads as "slice this",
+        and `promote_attachment` re-checks the bytes before anything is queued.
+        """
+        lower = self.original_filename.lower()
+        if lower.endswith(".gcode.3mf"):
+            return "sliced 3mf"
+        ext = lower.rsplit(".", 1)[-1]
         if ext in ("step", "stp"):
             return "step"
         if ext == "3mf":

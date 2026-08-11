@@ -21,7 +21,9 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, selectinload
 
 from core.config import settings
+from files import service as files_service
 from files.models import Part, PrintFile
+from files.threemf import parse_3mf
 from jobs import service as jobs_service
 from jobs.schemas import JobCreate
 from queue_requests.models import (
@@ -373,3 +375,58 @@ def delete_attachment(db: Session, att: RequestAttachment) -> None:
     _unlink(att)
     db.delete(att)
     db.commit()
+
+
+def promote_attachment(db: Session, req: PartRequest,
+                       att: RequestAttachment) -> PrintFile:
+    """File an already-sliced attachment into the library, ready to queue (#60).
+
+    Most attachments are a handoff, because nothing here can slice: a STEP or an
+    STL has no toolpaths, so there is no honest way to print "the file they
+    uploaded". A `.gcode.3mf` is the exception — it *is* a print, and the app was
+    still making an approver download it and upload the identical bytes back
+    before it could be queued. Same sha256, same plate, two extra steps and a
+    chance to pick the wrong file on the way back.
+
+    So: same bytes, straight through `files.service.save_upload`, which is the
+    one door into the library — it parses, verifies, stores the plate metadata
+    and files the revision onto a Part. Nothing about a queued print changes;
+    the queue still runs a verified `PrintFile` and the decision note still names
+    it. What goes away is the round trip.
+
+    Verified *before* anything is written: `save_upload` deliberately keeps an
+    unverified upload (a bad slice is re-exported under the same name and should
+    land on the same part), but here an unprintable attachment must not leave a
+    dead library row behind — the approver's next move is the slicer, not the
+    library. `save_upload`'s own sha256 dedupe means promoting twice returns the
+    revision that's already there.
+
+    The request's part, if it named one, is where the revision lands: "here's a
+    new version of the bracket" is exactly what that combination means. With no
+    part named, the filename derives one the way every other upload does.
+
+    A copy, not a move: the attachment stays on the request. It is what the
+    requester sent, and the request has to keep showing it after the decision —
+    deleting the request must not be able to take a library revision with it.
+    """
+    path = attachment_path(att)
+    if not path.exists():
+        raise RequestError("That file is no longer on disk")
+    if not att.original_filename.lower().endswith(".3mf"):
+        raise RequestError(
+            f"A {att.kind.upper()} file has no toolpaths in it — nothing here "
+            "can slice. Open it in the slicer and upload the .gcode.3mf.")
+    data = path.read_bytes()
+    info = parse_3mf(data)
+    if not info.ok:
+        raise RequestError(
+            f"That .3mf isn't a sliced export: {info.error}. It's a project "
+            "file — open it in the slicer and export the .gcode.3mf.")
+    try:
+        pf = files_service.save_upload(db, att.original_filename, data,
+                                       part_id=req.part_id)
+    except files_service.UploadTargetError as exc:
+        raise RequestError(str(exc))
+    logger.info("request %s: attachment %s promoted to file %s (part %s)",
+                req.id, att.id, pf.id, pf.part_id)
+    return pf

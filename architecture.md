@@ -453,7 +453,8 @@ they want in one of two ways, and a request may use both:
 | Way in | Column / table | What approval costs |
 | --- | --- | --- |
 | Pick a part we've printed before | `part_requests.part_id` | one click — a verified `.gcode.3mf` already exists |
-| Attach the file you already have | `request_attachments` | staff download → slice → upload to `/files` → approve |
+| Attach a design (STEP/STL/`.3mf` project) | `request_attachments` | staff download → slice → upload to `/files` → approve |
+| Attach a file you sliced yourself (`.gcode.3mf`) | `request_attachments` | one click — the approver files it into the library, then approves (#60) |
 
 **A request is a part count; the queue is plate runs (#42).** `part_requests.quantity`
 is what the requester actually wants — "2500 clips", up to
@@ -493,9 +494,30 @@ lives in its own table and its own directory
   remote filename on an SD card. Design files have no business there.
 
 Approval is unchanged by any of this: `approve()` still demands a verified
-`PrintFile`. The staff path for an attachment is download → slice → upload on
-`/files` → approve against that file, and the approve dialog lists the
+`PrintFile`. The staff path for a *design* attachment is download → slice →
+upload on `/files` → approve against that file, and the approve dialog lists the
 attachments precisely so that missing step is visible rather than a dead end.
+
+**An already-sliced attachment is the one case where "just print what they sent"
+is honest, so it does (#60).** A `.gcode.3mf` has toolpaths; the slicer trip
+would produce the same bytes back, under the same sha256, with a chance to pick
+the wrong file on the way. `service.promote_attachment()` copies it into the
+library through `files.service.save_upload()` — the one door in, so it is parsed,
+verified, given its plate metadata and filed onto a Part (the request's own part
+if it named one) exactly like any upload — and the approve dialog selects the
+result. What this deliberately does *not* do:
+
+- **It does not make the queue read `request_attachments`.** A print still runs a
+  verified `PrintFile`, and the separation above is intact. Promotion is a copy
+  into the library, not a shortcut around it; the attachment stays on the request
+  as the evidence behind the decision.
+- **It is not automatic, and it is not the requester's.** The route is
+  `require_operator`: a requester attaching a `.gcode.3mf` cannot put a printable
+  revision in the library, and the person answering for the print is the one who
+  clicks. The bytes are re-parsed at that point, so a `.3mf` that is really a
+  project is refused with the slicer named — and refused *before* `save_upload`,
+  which keeps an unverified upload on purpose and would otherwise leave a dead
+  library row and an auto-created part behind every rejection.
 
 Authorization is per-request, not per-role: `/api/requests` already hides other
 people's rows from a requester, but every by-id attachment route re-checks

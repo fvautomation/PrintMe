@@ -276,12 +276,20 @@ settings matter for that:
    * **Something we've printed before** — pick it from the *Part* list. Parts
      with a sliced file ready are grouped under *Printed before* and show their
      material; approving one is a single click, because the file already exists.
-   * **A file you already have** — attach the **STEP**, **STL** or **Bambu
+   * **A design you already have** — attach the **STEP**, **STL** or **Bambu
      Studio `.3mf` project**, up to five files per request. PrintMe doesn't
      slice, so this is a handoff: staff download the attachment straight from
      the request row, slice it, upload the resulting `.gcode.3mf` on **Files**,
      then approve the request against that file. The approve dialog lists the
      attachments for exactly that reason.
+   * **A file you sliced yourself** — attach the **`.gcode.3mf`** and there's no
+     handoff: it already has toolpaths, so the approver clicks *Add to library &
+     print this* on its report in the approve dialog and queues those exact
+     bytes. No download-and-re-upload, and no chance of approving against the
+     wrong file on the way back. It's the approver's click, not yours — sending
+     the file doesn't put it in the library — and the file is re-checked at that
+     point, so a project `.3mf` mislabelled as a slice is refused rather than
+     queued.
 
    **Approving always names a file explicitly** — nothing is pre-selected. Files
    for the requested part are grouped first when the request picked one; an
@@ -305,8 +313,9 @@ settings matter for that:
    is taken from the CAD geometry's own coordinates and shown as *about*. An
    attachment that is itself a **sliced** `.gcode.3mf` gets the full treatment
    instead — print time, filament, and the whole slicer profile, the same report
-   the Files page shows. The dialog also states the machine time an approval
-   commits ("About 21h 20m of machine time (1h 47m a plate)").
+   the Files page shows, plus the button that files it into the library. The
+   dialog also states the machine time an approval commits ("About 21h 20m of
+   machine time (1h 47m a plate)").
 
    Attachments are kept apart from the print library on purpose — a STEP file
    can never be mistaken for something a printer could run. Staff (and the
