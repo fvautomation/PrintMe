@@ -10,6 +10,7 @@ import logging
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from auth import service as auth_service
 from auth.models import ADMIN, ROLES, User
 
 logger = logging.getLogger(__name__)
@@ -34,6 +35,32 @@ def _active_admin_count(db: Session) -> int:
     ) or 0
 
 
+def set_password(db: Session, user: User, password: str) -> User:
+    """Set a local account's password (#F28).
+
+    `UserRead.auth_type` has always told the UI which accounts *can* have their
+    password reset, but nothing could do it: the only remedy for a forgotten
+    operator password was `reset_admin_password.py` behind a `docker exec`, on a
+    host the README notes nobody has a shell on.
+
+    Refused for an Entra account — its credentials live in Microsoft's directory
+    and a local hash here would be a second, quieter way in. Refused for a blank
+    password for the same reason `authenticate` treats an empty hash as
+    unusable: an account with no password is not a locked account.
+    """
+    if not (password or "").strip():
+        raise UserAdminError("Give a password")
+    # `oauth_sub` is what UserRead.auth_type is derived from (users/router.py).
+    if user.oauth_sub:
+        raise UserAdminError(
+            "This account signs in with Microsoft — its password is managed there")
+    user.password_hash = auth_service.hash_password(password)
+    db.commit()
+    db.refresh(user)
+    logger.info("user %s: password reset", user.id)
+    return user
+
+
 def update_user(db: Session, user: User, *, role: str | None = None,
                 is_active: bool | None = None, actor_id: int | None) -> User:
     """Change a user's role and/or enabled state.
@@ -48,9 +75,15 @@ def update_user(db: Session, user: User, *, role: str | None = None,
     # admin editing their own authority), "last admin" is the more specific
     # and more actionable message — "promote someone else" vs. an opaque
     # "can't touch yourself" that doesn't say why.
-    losing_admin = (
+    # Both halves require the account to be *live*: `_active_admin_count` counts
+    # only active admins, so demoting or disabling an already-disabled admin
+    # takes no authority away from anyone and cannot be what leaves the app
+    # without one. Without the `user.is_active` on the first clause, disabling
+    # admin B and then tidying up by demoting B was refused with "This is the
+    # last admin" while A — the actual last admin — sat untouched (#F27).
+    losing_admin = user.is_active and (
         (role is not None and role != ADMIN and user.role == ADMIN)
-        or (is_active is False and user.role == ADMIN and user.is_active)
+        or (is_active is False and user.role == ADMIN)
     )
     if losing_admin and _active_admin_count(db) <= 1:
         raise UserAdminError(

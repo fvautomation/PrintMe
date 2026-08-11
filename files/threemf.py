@@ -278,6 +278,40 @@ _SETTINGS: tuple[tuple[str, str, str], ...] = (
 )
 
 
+# Supports, broken out (#51). The one-line summary above answers "does this plate
+# have supports?"; these answer the questions that follow, which are the ones that
+# decide whether the plate should be printed as sliced: how far off the part they
+# sit (a top gap left at a layer height welds them on), what they are printed in,
+# and how much of the bed they will claim. Every one of these keys *keeps its last
+# value when supports are switched off*, which is why the whole list is only ever
+# read for a plate whose `enable_support` is on — see `support_settings`.
+_SUPPORT_SETTINGS: tuple[tuple[str, str, str], ...] = (
+    ("support_type", "Type", "word"),
+    ("support_style", "Style", "word"),
+    ("support_threshold_angle", "Overhang threshold", "deg"),
+    ("support_on_build_plate_only", "On the bed only", "yesno"),
+    ("support_filament", "Printed in", "filament"),
+    ("support_interface_filament", "Interface printed in", "filament"),
+    ("support_top_z_distance", "Gap above the part", "mm"),
+    ("support_bottom_z_distance", "Gap below the part", "mm"),
+    ("support_object_xy_distance", "Gap at the sides", "mm"),
+    ("support_base_pattern", "Pattern", "word"),
+    ("support_base_pattern_spacing", "Pattern spacing", "mm"),
+    ("support_interface_top_layers", "Interface layers, top", ""),
+    ("support_interface_bottom_layers", "Interface layers, bottom", ""),
+    ("support_interface_spacing", "Interface spacing", "mm"),
+    ("support_expansion", "Expansion", "mm"),
+    ("raft_layers", "Raft layers", ""),
+    ("tree_support_branch_angle", "Branch angle", "deg"),
+    ("tree_support_branch_diameter", "Branch diameter", "mm"),
+    ("tree_support_wall_count", "Branch walls", ""),
+)
+
+# Tree geometry is meaningless for grid/snug supports, and the keys are present
+# either way, so they are shown only when the plate is actually using a tree.
+_TREE_PREFIX = "tree_support_"
+
+
 @dataclass
 class ObjectReport:
     """One thing on the plate, as the slicer laid it out."""
@@ -308,6 +342,10 @@ class PlateReport:
     # (label, value) pairs, presentation-ready. Empty when the plate's gcode
     # carries no config block (an old export, or one from another slicer).
     settings: list[tuple[str, str]] = field(default_factory=list)
+    # The same shape for the support profile (#51). Empty when this plate has no
+    # supports — the keys are still in the config, but they describe the last
+    # plate that did, so reporting them would invent supports that aren't there.
+    support_settings: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def size_mm(self) -> tuple[float, float, float] | None:
@@ -439,7 +477,25 @@ def _pick(value: str, used: list[int]) -> str:
     return " / ".join(out)
 
 
-def _fmt_setting(raw: str, fmt: str, used: list[int]) -> str:
+def _fil_name(value: str, filaments: list[dict]) -> str:
+    """A support-filament setting is a slot number, not a material.
+
+    Bambu writes `support_filament = 0` for "whatever the model is printed in";
+    anything else is the 1-based project filament, which only means something
+    once the material loaded in it is read off beside it.
+    """
+    n = _int_of(value)
+    if n is None:
+        return value
+    if n == 0:
+        return "same as the model"
+    match = next((f for f in filaments if str(f.get("fid") or "") == str(n)), None)
+    kind = (match.get("type") or "").strip() if match else ""
+    return f"filament {n}" + (f" ({kind})" if kind else "")
+
+
+def _fmt_setting(raw: str, fmt: str, used: list[int],
+                 filaments: list[dict] | None = None) -> str:
     value = _pick(raw, used)
     if not value:
         return ""
@@ -451,6 +507,10 @@ def _fmt_setting(raw: str, fmt: str, used: list[int]) -> str:
         return f"{value} {fmt}"
     if fmt == "degC":
         return f"{value} \N{DEGREE SIGN}C"
+    if fmt == "deg":
+        return f"{value}\N{DEGREE SIGN}"
+    if fmt == "filament":
+        return _fil_name(value, filaments or [])
     return value
 
 
@@ -460,10 +520,9 @@ def _support_summary(config: dict) -> str | None:
     `support_type` keeps its last value when supports are switched off, so
     reading it alone reports "tree(auto)" for a plate with no supports at all.
     """
-    enabled = config.get("enable_support")
-    if enabled is None and "support_type" not in config:
+    if config.get("enable_support") is None and "support_type" not in config:
         return None
-    if (enabled or "0").strip() in ("0", "", "false"):
+    if not _supports_on(config):
         return "off"
     out = (config.get("support_type") or "").replace("_", " ") or "on"
     style = (config.get("support_style") or "").replace("_", " ")
@@ -471,6 +530,43 @@ def _support_summary(config: dict) -> str | None:
         out += f", {style}"
     if config.get("support_threshold_angle"):
         out += f", from {config['support_threshold_angle']}\N{DEGREE SIGN}"
+    return out
+
+
+def _supports_on(config: dict) -> bool:
+    return (config.get("enable_support") or "0").strip() not in ("0", "", "false")
+
+
+def support_settings(config: dict,
+                     filaments: list[dict] | None = None) -> list[tuple[str, str]]:
+    """The support profile in full, for a plate that actually has supports (#51).
+
+    Nothing here is reported for a plate with `enable_support` off. Bambu keeps
+    the whole support block at whatever it was last set to, so a plate sliced
+    with supports switched off still carries `support_type = tree(auto)` and a
+    30-degree threshold — printing that as a settings sheet would describe
+    supports that will never be laid down. `_support_summary` has the same
+    problem and answers it the same way; this is that answer, itemised.
+
+    `filaments` is the plate's own filament list, so `support_filament` can be
+    reported as the material in that slot rather than as a bare index.
+    """
+    if not config or not _supports_on(config):
+        return []
+    tree = "tree" in (f"{config.get('support_type', '')} "
+                      f"{config.get('support_style', '')}").lower()
+    out: list[tuple[str, str]] = []
+    for key, label, fmt in _SUPPORT_SETTINGS:
+        if key.startswith(_TREE_PREFIX) and not tree:
+            continue
+        raw = config.get(key)
+        if raw is None:
+            continue
+        # `used` is empty on purpose: none of these is a per-filament list, and
+        # narrowing one to the plate's tools would truncate a real value.
+        value = _fmt_setting(raw, fmt, [], filaments)
+        if value:
+            out.append((label, value))
     return out
 
 
@@ -564,6 +660,7 @@ def analyze(source: str | Path | bytes, plate: int | None = None) -> Analysis:
     report.layers = _int_of(header.get("total layer number"))
     report.settings = _settings_list(config, used)
     report.supports = _support_summary(config)
+    report.support_settings = support_settings(config, report.filaments)
     # The plate json's bed name is a slug ("textured_plate"); the gcode's is the
     # printable one ("Textured PEI Plate"), so it wins when both are there.
     report.bed_type = config.get("curr_bed_type") or report.bed_type

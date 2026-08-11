@@ -78,7 +78,7 @@
     <label>Note to requester (optional)<input name="note" id="ap-note"></label>
     <div class="dialog-actions">
       <button type="button" id="approve-cancel" class="btn ghost">Cancel</button>
-      <button class="btn">Approve</button>
+      <button class="btn" id="approve-submit">Approve</button>
     </div>
     <div id="approve-error" class="alert-error" style="display:none"></div>
   </form>
@@ -186,7 +186,13 @@ function render(){
       btns.append(ap,rj);
     } else if(!STAFF && r.status==='pending'){
       const w=document.createElement('button'); w.className='btn sm ghost'; w.textContent='Withdraw';
-      w.onclick=async()=>{ if(confirm('Withdraw this request?')){ await api(`/api/requests/${r.id}`,{method:'DELETE'}); loadAll(); } };
+      w.onclick=async()=>{
+        if(!confirm('Withdraw this request?')) return;
+        // Staff deleting an approved request get a second question: its prints
+        // stay queued but lose the note saying what they are for (#F29).
+        try{ if(await apiConfirm(`/api/requests/${r.id}`,{method:'DELETE'},'confirm_queued')) loadAll(); }
+        catch(e){ alert(e.message); }
+      };
       btns.append(w);
     }
   }
@@ -465,8 +471,16 @@ document.getElementById('approve-form').addEventListener('submit',async e=>{
     note: document.getElementById('ap-note').value.trim()||null };
   const err=document.getElementById('approve-error'); err.style.display='none';
   if(!fv){ err.textContent='Pick a verified file to print.'; err.style.display='block'; return; }
+  // One approval per click. Two clicks used to send two POSTs, and each one
+  // queued a full set of plate runs — the queue came back with every print on
+  // it twice (#49). The server refuses the second one now; this stops it being
+  // sent at all, so a double-click reads as nothing rather than as an error.
+  const submit=document.getElementById('approve-submit');
+  if(submit.disabled) return;
+  submit.disabled=true; submit.textContent='Queueing…';
   try{ await api(`/api/requests/${approveId}/approve`,{method:'POST',body:JSON.stringify(body)}); ad.close(); loadAll(); }
   catch(ex){ err.textContent=ex.message; err.style.display='block'; }
+  finally{ submit.disabled=false; submit.textContent='Approve'; }
 });
 
 async function reject(r){

@@ -34,14 +34,25 @@ def camera_info(printer_id: int, db: Session = Depends(get_db)):
     if not p:
         raise HTTPException(404, "Printer not found")
     has_rtsp = rtsp_source(p) is not None
+    # A disabled printer has no streams in go2rtc.yaml — camera.manager.sync()
+    # filters on `enabled` when it writes the config — so the proxy would ask
+    # for a stream that isn't there and the page would report "Live stream
+    # dropped — close and reopen to retry", advice that can never work (#F17).
+    # Say why up front instead.
+    if not p.enabled:
+        reason = f"{p.name} is disabled — enable it to use the camera"
+    elif not has_rtsp:
+        reason = f"{p.model} has no LAN RTSP stream"
+    else:
+        reason = None
     return {
-        "available": has_rtsp and manager.is_running(),
+        "available": reason is None and manager.is_running(),
         "stream": stream_name(printer_id),
         "mjpeg_stream": mjpeg_stream_name(printer_id),
         # Same-origin, session-authenticated stream — see the module docstring.
         # No go2rtc port in the browser.
         "url": f"/api/printers/{printer_id}/camera/stream.mjpeg",
-        "reason": None if has_rtsp else f"{p.model} has no LAN RTSP stream",
+        "reason": reason,
     }
 
 

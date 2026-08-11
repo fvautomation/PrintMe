@@ -70,6 +70,25 @@ class JobMonitor:
         # delta across the gap.
         self._start_seen: dict[int, float] = {}
 
+    def note_concluded(self, printer_id: int | None,
+                       subtask_name: str | None) -> None:
+        """Suppress re-adoption on `printer_id` for the print named here (#F02).
+
+        The sweep sets this for itself whenever it concludes a job, but a job can
+        also leave PRINTING from a *request* thread — cancel_job — and the sweep
+        never sees that transition at all. What it sees three seconds later is a
+        printer still reporting RUNNING with no active job against it, which is
+        the exact signature of a print started outside PrintMe. So it adopted the
+        print the operator had just cancelled, inherited the part and quantity by
+        matching the filename, and credited production for it when the print
+        ended: one cancel, two rows, objects counted that nobody kept.
+
+        Keyed by name rather than a flag so a genuinely different print started
+        straight afterwards is still picked up immediately.
+        """
+        if printer_id is not None:
+            self._cooling[printer_id] = subtask_name
+
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
@@ -114,14 +133,23 @@ class JobMonitor:
 
                 if gs in _RUNNING_STATES:
                     # Print is actually running — now terminal states are trustworthy.
-                    if not job.seen_running:
+                    first_running_sweep = not job.seen_running
+                    if first_running_sweep:
                         job.seen_running = True
                         db.commit()
                         self._start_seen.pop(job.id, None)  # grace no longer applies
                     # 100% while still "running" (final cooldown) IS completion.
                     # Catch it now, before the state can flip to IDLE and the
                     # percent reset, so a finished print is never left stuck.
-                    if done:
+                    #
+                    # But not on the sweep that first sees it run: progress is
+                    # delta-merged and survives between prints, so it can still
+                    # hold 100 from the print before (#F03) — which concluded a
+                    # just-started job as a 0-second success and let the real
+                    # print run untracked. start_job clears that value; this is
+                    # the second line of defence for a print started outside
+                    # PrintMe, or one whose clear was lost to a restart.
+                    if done and not first_running_sweep:
                         service.mark_success(db, job)
                 elif job.seen_running:
                     # No longer running after we saw it run -> the print ended.

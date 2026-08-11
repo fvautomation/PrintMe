@@ -368,11 +368,80 @@ to the machine it is on), and a move to the queue the job is already in is a
 no-op rather than a shuffle to the back. The ▲▼ buttons order work *within* a
 queue; `reorder()` is still what repositions it after a move.
 
+**Ordering within a queue is drag-and-drop, ▲▼ and `reorder()` (#53).**
+`reorder(printer_id, job_ids)` takes `printer_id=None` for the general queue like
+everything else here (`POST /api/jobs/backlog/reorder`), which is what finally
+gives the backlog a stated order — it was always *stored* in one and had no way to
+be told what it should be, so it came out oldest-first whatever anyone meant to
+pull onto a machine next. Ids not in the named queue are ignored rather than
+refused: the page sends the order it was showing, and a row someone else started
+or moved in the meantime is not a reason to drop the rest of the change. The ▲▼
+buttons stay, and not as a fallback — HTML5 drag and drop exists on neither a
+touch screen nor a keyboard, and this page gets used on a phone next to a machine.
+Dragging *between* queues is deliberately not a move, for the reason the select
+was chosen in the first place.
+
+**A queue's cost is time, minutes and days (#44, #52).** Each row carries the
+slicer's estimate for *its own plate*; the header adds them up, spells the total
+out in minutes, and divides by `QUEUE_PRINT_HOURS_PER_DAY` to say how many days of
+printing that is — which is the question a deep queue actually raises. That one
+assumption is config, not a constant in the page's JavaScript, and the tooltip
+names the number it used. A queue holding a job whose file was never sliced shows
+`12h 40m+`: a floor, never a quiet under-report.
+
 Three paths put work into the backlog, all funnelling through
 `jobs.service.create_jobs`: the jobs-page add dialog, the files page's
 "Queue on… → General queue", and an approved part request
 (`queue_requests/service.py`). `start_job()` refuses an unassigned job — a job
 must be pulled onto a printer before it can print.
+
+### Looking inside a queued print (#50)
+
+"Is this the right thing, sliced the right way?" is asked at the *queue* — the list
+you are about to commit a machine to — not in the file library. So the file
+inspector (`GET /api/files/{id}/analysis`, see `files/threemf.py`) opens from a
+queue row as well as a file row, at **that job's own plate**: on a multi-plate
+export plate 2 is a different print with a different time and often a different
+filament, so the file's first plate would be the wrong answer.
+
+That made it a shared component rather than page code:
+`templates/_inspector.html` (the dialog) + `static/js/inspector.js` (all of the
+rendering) + the `.ins-*` rules in `app.css`, included by both `files.html` and
+`jobs.html`. It reads **no page state** — no `files` array, no page-local
+formatter — because the two pages hold different things; every figure, including
+the file's own name and size, comes out of the analysis response.
+`tests/test_pages.py` pins all four pieces agreeing, and
+`tests/test_template_scripts.py` now parses `static/js/*.js` too: a syntax error
+in a shared script is the same silent-and-total failure as one in a page's inline
+block, and it takes two pages instead of one.
+
+### Which AMS tray a print pulls from (#54)
+
+`ams_mapping` is resolved by matching each of the plate's filaments to a loaded
+tray on material and colour (`_ams_mapping_for`), which is right whenever one tray
+holds what the plate needs, and cannot decide the case where it matters most: two
+spools of the same stuff, one nearly out. That is a judgement about the shop, not
+about the file, so:
+
+- `POST /api/jobs/{id}/start` takes an optional `slots` body — `{tool: tray}`,
+  keyed by tool index (`fid-1`, the index `ams_mapping` itself is built on), valued
+  by global tray (`unit × 4 + slot`). Anything omitted still auto-matches, so an
+  empty body is exactly the old behaviour.
+- `GET /api/jobs/{id}/ams` (`service.ams_plan`) builds the chooser from the *same*
+  resolver `start_job` calls, so the dialog's "Auto" is provably the tray the print
+  would use. It reports `tray: None` where matching found nothing — the identity
+  fallback is a tool index that merely looks like a tray, and offering it as the
+  default would name a tray the print is not going to use.
+- An overridden tool is never reported `unmatched`, which is what makes the chooser
+  the *fix* for the ⚠ AMS badge rather than another way to hit it.
+- Choices are validated (`resolve_slots`) **before** the FTP transfer, since the
+  next thing `start_job` does is push a file onto an SD card. A tray whose material
+  differs from the slice is allowed and logged, not refused: the dialog shows both
+  materials, so picking a mismatch is a decision (a tray whose RFID reads wrong,
+  say), and the log line is what explains the print that came off wrong.
+- Nothing is stored on the job. "Take it from A3" is about the machine as it stands;
+  a queued job carrying it would still say A3 after three reloads. `start-next`
+  therefore offers no slots — it doesn't know which job it is about to run.
 
 ---
 

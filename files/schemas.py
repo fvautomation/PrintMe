@@ -75,6 +75,7 @@ class FileRead(BaseModel):
     # sums over every plate in the export, which no single print ever is.
     plate_time_s: int | None = None
     plate_weight_g: float | None = None
+    plate_objects: int | None = None
 
 
 class FileUpdate(BaseModel):

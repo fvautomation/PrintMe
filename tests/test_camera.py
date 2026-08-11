@@ -142,6 +142,21 @@ def test_camera_info_explains_a_model_with_no_stream(db, monkeypatch):
     assert "no LAN RTSP" in info["reason"]
 
 
+def test_camera_info_says_a_disabled_printer_has_no_stream(db, monkeypatch):
+    """sync() writes go2rtc.yaml from the *enabled* printers only (see
+    test_disabled_printer_is_left_out above), so the stream genuinely isn't
+    there — but `available` ignored `enabled` and the page kept a working Live
+    button. Clicking it reached the proxy, asked go2rtc for a stream that does
+    not exist, and reported "Live stream dropped — close and reopen to retry":
+    advice that can never succeed (#F17).
+    """
+    p = _printer(db, enabled=False)
+    monkeypatch.setattr(cam.manager, "is_running", lambda: True)
+    info = cam_router.camera_info(p.id, db)
+    assert info["available"] is False
+    assert "disabled" in info["reason"]
+
+
 def _stream(printer_id, db):
     return asyncio.run(cam_router.camera_stream(printer_id, db))
 

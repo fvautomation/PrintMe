@@ -152,6 +152,66 @@ def test_the_wide_body_class_is_wired_end_to_end():
             f"{name} is a wide interactive table still sitting in the 1200px column"
 
 
+# --- the shared file inspector (#47, #50) ----------------------------------- #
+# It used to be ~150 lines inside files.html. The queue needed the same dialog —
+# "should I print this?" is asked at the queue, not in the file library — so it
+# moved to static/js/inspector.js with its markup in templates/_inspector.html,
+# and its styling to app.css. Four pieces that have to agree, and a page missing
+# any one of them throws a ReferenceError on the first click with the HTML looking
+# perfectly fine.
+
+INSPECTOR_JS = TEMPLATES.parent / "static" / "js" / "inspector.js"
+
+
+def _callers() -> list[Path]:
+    return [p for p in PAGES if "openInspector(" in p.read_text(encoding="utf-8")
+            and p.name != "_inspector.html"]
+
+
+def test_something_still_opens_the_inspector():
+    """Guard the guard below, which is vacuous if nothing calls it."""
+    assert {p.name for p in _callers()} >= {"files.html", "jobs.html"}
+
+
+@pytest.mark.parametrize("page", _callers(), ids=lambda p: p.name)
+def test_a_page_that_opens_the_inspector_includes_it(page):
+    assert '{% include "_inspector.html" %}' in page.read_text(encoding="utf-8"), (
+        f"{page.name} calls openInspector() without including _inspector.html, "
+        "so neither the dialog nor the script that defines it is on the page")
+
+
+def test_the_include_carries_both_the_dialog_and_its_script():
+    partial = (TEMPLATES / "_inspector.html").read_text(encoding="utf-8")
+    assert 'id="inspect-dialog"' in partial and 'id="ins-body"' in partial
+    assert "/static/js/inspector.js" in partial
+
+
+def test_the_inspector_styling_is_shared_not_page_local():
+    """It was in files.html's <style>, which the queue's copy of the dialog would
+    have rendered unstyled."""
+    css = (TEMPLATES.parent / "static" / "css" / "app.css").read_text(encoding="utf-8")
+    for rule in ("#inspect-dialog", ".ins-img", ".ins-tbl", ".swatch"):
+        assert rule in css, f"{rule} is not in app.css"
+    for name in ("files.html", "jobs.html"):
+        page = (TEMPLATES / name).read_text(encoding="utf-8")
+        assert "#inspect-dialog{" not in page, \
+            f"{name} still styles the shared inspector locally"
+
+
+def test_the_inspector_reads_no_page_state():
+    """The two pages hold different things — `files` on one, `jobs` on the other —
+    so every figure has to come out of the analysis response. Reaching for a page
+    global is what makes a shared component work on one page and break on the
+    other."""
+    src = INSPECTOR_JS.read_text(encoding="utf-8")
+    body = src.split("*/", 1)[-1]        # past the header comment
+    for page_global in ("files.find", "jobs.find", "printers", "CAN_OPERATE",
+                        "loadAll", "fmtTime", "fmtDur", "fmtSize"):
+        assert page_global not in body, (
+            f"inspector.js reaches for `{page_global}`, which only exists on one "
+            "of the pages that load it")
+
+
 def test_nav_marks_the_current_page():
     base = (TEMPLATES / "base.html").read_text(encoding="utf-8")
     assert "aria-current" in base and "active" in base

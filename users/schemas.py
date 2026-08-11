@@ -48,6 +48,11 @@ class UserUpdate(BaseModel):
         return v
 
 
+class PasswordReset(BaseModel):
+    """A new password for a local account (#F28). Admin-only — see the router."""
+    password: str = Field(min_length=1)
+
+
 class LinkOAuthRequest(BaseModel):
     # The auto-provisioned Entra account whose identity moves onto the target.
     source_id: int

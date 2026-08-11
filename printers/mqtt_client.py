@@ -301,6 +301,29 @@ class PrinterMQTTClient:
         with self._lock:
             return dict(self._state)
 
+    # Fields that describe *the print currently on the bed* rather than the
+    # machine. They belong to one job and mean nothing about the next one.
+    _PER_PRINT_KEYS = ("mc_percent", "mc_remaining_time", "gcode_state",
+                       "subtask_name", "layer_num", "total_layer_num")
+
+    def forget_print_progress(self) -> None:
+        """Drop the finished print's progress from the cache (#F03).
+
+        The snapshot is delta-merged, so a key the printer doesn't re-send
+        survives indefinitely — `mc_percent` holds 100 from the print that just
+        finished until the printer next volunteers a value. The JobMonitor reads
+        that number to decide a print is complete, so a job started in that
+        window was concluded SUCCESS in a fraction of a second, crediting its
+        objects, while the real print then ran untracked.
+
+        Called when a print is started: at that moment the previous print's
+        figures are known-stale, and absent ("we don't know yet") is the honest
+        state to be in until the printer reports on the new one.
+        """
+        with self._lock:
+            for key in self._PER_PRINT_KEYS:
+                self._state.pop(key, None)
+
     # --- link health (#29) --------------------------------------------------
     def recent_disconnects(self, window: float = FLAP_WINDOW_S,
                            now: float | None = None) -> int:

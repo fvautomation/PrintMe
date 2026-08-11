@@ -248,8 +248,14 @@ const isZero=c=>!c[state.metric];
 function renderMatrix(){
   if(!matrix) return;
   const cols=matrix.printers;
+  // The last column may be "Retired" — work done on a printer that has since
+  // been deleted (#F12). Its history is kept deliberately, so it gets a column
+  // rather than being dropped, which is what used to make this grid disagree
+  // with the tiles directly above it.
   el('matrix-head').innerHTML='<th>Part</th>'
-    +cols.map(p=>`<th class="num">${esc(p.name)}</th>`).join('')
+    +cols.map(p=>p.retired
+      ? `<th class="num muted" title="Printers that have since been deleted. Their prints still count.">${esc(p.name)}</th>`
+      : `<th class="num">${esc(p.name)}</th>`).join('')
     +'<th class="num">Total</th>';
   const body=el('matrix-body');
   if(!matrix.rows.length||!cols.length){

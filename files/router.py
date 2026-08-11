@@ -124,15 +124,38 @@ def api_update_file(file_id: int, data: FileUpdate, db: Session = Depends(get_db
         raise HTTPException(404, "File not found")
     if data.part_id is not None and not service.get_part(db, data.part_id):
         raise HTTPException(400, "Part not found")
+    # A plate this file doesn't export becomes the default for every future
+    # queue action on it, so it has to be refused here too, not just at the
+    # point a job is created (#F16).
+    if data.selected_plate is not None:
+        problem = service.plate_error(pf, data.selected_plate)
+        if problem:
+            raise HTTPException(400, problem)
     return service.update_file(db, pf, data)
 
 
 @router.delete("/api/files/{file_id}", status_code=204,
                dependencies=[Depends(require_operator)])
-def api_delete_file(file_id: int, db: Session = Depends(get_db)):
+def api_delete_file(file_id: int, confirm: bool = False,
+                    db: Session = Depends(get_db)):
     pf = service.get_file(db, file_id)
     if not pf:
         raise HTTPException(404, "File not found")
+    # Deleting the file deletes the prints queued from it. That is the right
+    # outcome — the file they would print is going — but it used to happen in
+    # silence behind a bare "Delete this file?", so a queue could lose ten runs
+    # with nothing said and an approved request still claiming they were on it
+    # (#F07). Name the number and get it agreed to.
+    queued = service.queued_jobs_for_file(db, pf)
+    if queued and not confirm:
+        raise HTTPException(409, {
+            "message": f"{queued} queued print{'s' if queued != 1 else ''} "
+                       f"use{'' if queued != 1 else 's'} this file. Deleting it "
+                       f"removes {'them' if queued != 1 else 'it'} from the queue.",
+            "code": "file_has_queued_jobs",
+            "queued": queued,
+            "confirmable": True,
+        })
     try:
         service.delete_file(db, pf)
     except service.FileInUseError as exc:
@@ -203,6 +226,10 @@ def _plate_facts(plate) -> dict | None:
         # the settings sheet stays one list to add to.
         "settings": [{"label": label, "value": value}
                      for label, value in plate.settings],
+        # The support profile, same shape, its own section (#51). Empty for a
+        # plate with no supports — see threemf.support_settings.
+        "support_settings": [{"label": label, "value": value}
+                             for label, value in plate.support_settings],
         "fits": _fit_verdicts(plate.size_mm),
     }
 
@@ -321,11 +348,12 @@ def api_list_parts(db: Session = Depends(get_db)):
 @router.post("/api/parts", response_model=PartRead, status_code=201,
              dependencies=[Depends(require_operator)])
 def api_create_part(data: PartCreate, db: Session = Depends(get_db)):
-    if service.get_part_by_name(db, data.name):
-        raise HTTPException(409, "A part with that name already exists")
     if data.folder_id is not None and not service.get_folder(db, data.folder_id):
         raise HTTPException(400, "Folder not found")
-    return service.create_part(db, data)
+    try:
+        return service.create_part(db, data)
+    except service.PartError as exc:
+        raise HTTPException(409, str(exc))
 
 
 @router.put("/api/parts/{part_id}", response_model=PartRead,
@@ -334,21 +362,36 @@ def api_update_part(part_id: int, data: PartUpdate, db: Session = Depends(get_db
     part = service.get_part(db, part_id)
     if not part:
         raise HTTPException(404, "Part not found")
-    # Compare by id, not name: the lookup is case-insensitive, so a pure
-    # re-capitalisation ("bracket" -> "Bracket") finds this same part.
-    if data.name:
-        clash = service.get_part_by_name(db, data.name)
-        if clash and clash.id != part.id:
-            raise HTTPException(409, "A part with that name already exists")
     if data.folder_id is not None and not service.get_folder(db, data.folder_id):
         raise HTTPException(400, "Folder not found")
-    return service.update_part(db, part, data)
+    # The name checks (blank, and the case-insensitive clash — compared by id, so
+    # a pure re-capitalisation of this same part is allowed) live in the service
+    # alongside the normalisation, so every caller gets them.
+    try:
+        return service.update_part(db, part, data)
+    except service.PartError as exc:
+        raise HTTPException(409, str(exc))
 
 
 @router.delete("/api/parts/{part_id}", status_code=204,
                dependencies=[Depends(require_operator)])
-def api_delete_part(part_id: int, db: Session = Depends(get_db)):
+def api_delete_part(part_id: int, confirm: bool = False,
+                    db: Session = Depends(get_db)):
     part = service.get_part(db, part_id)
     if not part:
         raise HTTPException(404, "Part not found")
+    # Queued prints for this part would run and credit nothing once it's gone
+    # (#F06). That is not something the old "its print history stops counting"
+    # confirmation covered, so it is said out loud and agreed to separately.
+    impact = service.part_delete_impact(db, part)
+    if impact["queued_jobs"] and not confirm:
+        n = impact["queued_jobs"]
+        raise HTTPException(409, {
+            "message": f"{n} print{'s' if n != 1 else ''} for this part "
+                       f"{'are' if n != 1 else 'is'} still queued. Deleting it "
+                       "now means they run and count towards nothing.",
+            "code": "part_has_queued_jobs",
+            "queued": n,
+            "confirmable": True,
+        })
     service.delete_part(db, part)

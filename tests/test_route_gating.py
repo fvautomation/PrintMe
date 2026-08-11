@@ -154,6 +154,17 @@ MATRIX += [
     ("GET", "/api/jobs/manual/guess", OPERATOR),
 ]
 
+# Looking inside a print file (#47/#50), ordering the general queue (#53) and
+# choosing which AMS slot a print pulls from (#54). The inspector is operator-only
+# because it reads the file library, which a viewer cannot reach at all — and the
+# queue's magnifier is hidden from a viewer for that reason rather than left to
+# 403 when clicked.
+MATRIX += [
+    ("GET", "/api/files/1/analysis", OPERATOR),
+    ("POST", "/api/jobs/backlog/reorder", OPERATOR),
+    ("GET", "/api/jobs/1/ams", OPERATOR),
+]
+
 # The in-app error log (/logs). Reading it is admin-only — entries carry
 # tracebacks and other users' request paths — but *reporting* a browser error is
 # open to every signed-in role, which is the whole point: the page that broke
@@ -174,6 +185,9 @@ MATRIX += [
     ("POST", "/api/users", ADMIN),
     ("PATCH", "/api/users/1", ADMIN),
     ("POST", "/api/users/1/link-oauth", ADMIN),
+    # Sets any local account's credentials (#F28) — admin, like the rest of the
+    # page it lives on.
+    ("POST", "/api/users/1/password", ADMIN),
 ]
 
 ROLES_ASC = [REQUESTER, VIEWER, OPERATOR, ADMIN]

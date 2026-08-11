@@ -33,6 +33,13 @@ def _capture_level() -> int:
 
 def configure_logging() -> None:
     level = logging.DEBUG if settings.debug else logging.INFO
+    # The root level is a floor every handler sits behind: a record filtered out
+    # here never reaches one, so lowering only the capture handler could not get
+    # it back. That is why LOG_CAPTURE_LEVEL=DEBUG — documented as the setting
+    # "for a specific hunt" — captured nothing below WARNING while the
+    # diagnostics panel cheerfully reported "DEBUG and up" (#F26). Take the
+    # lower of the two so asking for DEBUG on the /logs page actually gets it.
+    level = min(level, _capture_level())
     root = logging.getLogger()
     root.setLevel(level)
 

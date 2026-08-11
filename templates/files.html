@@ -72,17 +72,8 @@
   </form>
 </dialog>
 
-<!-- Look at a file before printing it (#47). Everything here is read out of the
-     stored 3mf on demand: the plate Bambu Studio rendered, how big the thing on
-     it is, and the profile it was sliced with. It is not a 3D viewer — a sliced
-     export contains no model mesh, only the rendered preview and the gcode. -->
-<dialog id="inspect-dialog">
-  <div class="ins-head">
-    <h2 id="ins-title">File</h2>
-    <button id="ins-close" class="icon-btn" title="Close">✕</button>
-  </div>
-  <div id="ins-body"></div>
-</dialog>
+{# The file inspector (#47), shared with the queue since #50. #}
+{% include "_inspector.html" %}
 
 <!-- Create a part up front (#45). Usually a part appears on its own, named after
      the first file uploaded for it; this is for the other order — the part is
@@ -179,33 +170,8 @@
 .parts-explain[open] summary{margin-bottom:6px}
 .parts-explain strong{color:var(--text)}
 
-/* File inspector (#47). Wider than a form dialog: it is a preview beside a
-   figures panel, with the settings sheet under both. */
-#inspect-dialog{width:min(780px,calc(100vw - 32px));max-height:calc(100vh - 48px);overflow:auto}
-.ins-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
-.ins-head h2{font-size:17px;overflow-wrap:anywhere}
-.ins-top{display:flex;gap:16px;flex-wrap:wrap;margin-top:12px}
-/* The preview is square in the export; contain rather than cover so a tall plate
-   isn't cropped to look like it fills the bed. */
-.ins-img{width:260px;height:260px;object-fit:contain;flex:0 0 auto;
-  background:var(--panel-2);border:1px solid var(--border);border-radius:10px}
-.ins-figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(116px,1fr));
-  gap:10px;flex:1 1 260px;align-content:start}
-.ins-fig .k{font-size:11px;color:var(--muted)}
-.ins-fig .v{font-size:16px;font-weight:600;overflow-wrap:anywhere}
-.ins-plates{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
-.ins-sec h3{font-size:11px;text-transform:uppercase;letter-spacing:.04em;
-  color:var(--muted);margin:16px 0 4px}
-.ins-tbl{width:100%;border-collapse:collapse;font-size:13px}
-.ins-tbl td{padding:4px 6px;border-bottom:1px solid var(--border);vertical-align:top}
-.ins-tbl td.k{color:var(--muted);width:46%}
-.ins-fits{display:flex;flex-wrap:wrap;gap:6px}
-/* Does it fit that model's bed? A reference table, not telemetry — see
-   printers/hardware.py, which is also where a new model gets added. */
-.fit{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--border);background:var(--panel-2)}
-.fit.yes{color:#86efac;border-color:var(--accent)}
-.fit.no{color:#fca5a5;border-color:var(--danger)}
-.swatch{display:inline-block;width:9px;height:9px;border-radius:2px;border:1px solid var(--border);margin-right:4px}
+/* The inspector's own styling is shared, in app.css — the same dialog opens from
+   a queue row on /jobs (#50). Only what belongs to *this page's* table is here. */
 .thumb.zoom{cursor:zoom-in}
 
 /* Editing a part in place, on its own row in the table. */
@@ -483,10 +449,17 @@ function renderFiles() {
         + 'No revisions yet — upload a .gcode.3mf for it, or set the Part column on a file below.</td></tr>');
 
     for (const f of g.files) {
-      const fil = (f.total_weight_g||0).toFixed(1)+' g';
-      // A job prints one plate, so Time is that plate's estimate (#44); the
-      // all-plate total goes in the tooltip, where it can't be mistaken for it.
-      const multi = (f.plate_count || 1) > 1 && f.plate_time_s;
+      // A job prints one plate, so Objects, Filament and Time are all that
+      // plate's figures (#44); the all-plate totals go in the tooltips, where
+      // they can't be mistaken for what one queue action costs. Time had this
+      // treatment already — the other two were still summing every plate, so a
+      // two-plate row read as if one print made twice what it makes.
+      const fil = ((f.plate_weight_g ?? f.total_weight_g)||0).toFixed(1)+' g';
+      const objs = f.plate_objects ?? f.total_objects;
+      const multi = (f.plate_count || 1) > 1;
+      const perPlate = n => multi?`<span class="muted"> /plate</span>`:'';
+      const allPlates = what =>
+        multi?`One run of plate ${esc(f.selected_plate)}. All ${esc(f.plate_count)} plates together: ${what}`:'';
       // Cache-buster keyed on the content hash so a replaced file never shows a stale preview.
       const thumbSrc = `/api/files/${f.id}/thumbnail?v=${(f.sha256||'').slice(0,8)}`;
       const tr = document.createElement('tr');
@@ -501,10 +474,12 @@ function renderFiles() {
         <td data-label="Part"><select data-fid="${f.id}" class="part-sel">${partOptions(f.part_id)}</select></td>
         <td data-label="Material">${matHtml(f.materials)}</td>
         <td data-label="Plates">${f.plate_count||'—'}</td>
-        <td data-label="Objects">${f.total_objects||'—'}</td>
-        <td data-label="Filament">${f.verified?fil:'—'}</td>
-        <td data-label="Time" title="${multi?'One run of plate '+esc(f.selected_plate)+'. All '+esc(f.plate_count)+' plates together: '+esc(fmtTime(f.total_time_s)):''}"
-          >${fmtTime(f.plate_time_s ?? f.total_time_s)}${multi?'<span class="muted"> /plate</span>':''}</td>
+        <td data-label="Objects" title="${esc(allPlates((f.total_objects||0)+' objects'))}"
+          >${objs||'—'}${objs?perPlate():''}</td>
+        <td data-label="Filament" title="${esc(allPlates((f.total_weight_g||0).toFixed(1)+' g'))}"
+          >${f.verified?fil+perPlate():'—'}</td>
+        <td data-label="Time" title="${esc(allPlates(fmtTime(f.total_time_s)))}"
+          >${fmtTime(f.plate_time_s ?? f.total_time_s)}${perPlate()}</td>
         <td data-label="Verified">${f.verified?'<span class="badge ok">verified</span>':'<span class="badge bad">failed</span>'}</td>
         <td><div class="rowbtns">
           <input class="copies" type="number" min="1" max="500" value="1" title="Copies" ${f.verified?'':'disabled'}>
@@ -533,8 +508,11 @@ function renderFiles() {
     const p = parts.find(x => x.id === +b.dataset.pid);
     if (!p) { await loadAll(); return; }              // deleted under us
     if (!confirm(`Delete part "${p.name}"? Its files stay but become unassigned, `
-      + `and its print history stops counting towards a part.`)) return;
-    try { await api(`/api/parts/${p.id}`, {method:'DELETE'}); await loadAll(); }
+      + `and its print history stops counting towards a part. Requests that `
+      + `named it keep the name.`)) return;
+    // Queued prints for this part are a second question the server asks — they
+    // would run and credit nothing once it's gone (#F06).
+    try { if (await apiConfirm(`/api/parts/${p.id}`, {method:'DELETE'})) await loadAll(); }
     catch(e){ setStatus('✗ '+e.message); }
   });
   // Reassigning a file re-groups it, so reload rather than patch in place.
@@ -570,11 +548,15 @@ function renderFiles() {
     s.value=''; s.disabled=false;
   });
   body.querySelectorAll('.del').forEach(b => b.onclick = async () => {
-    if(!confirm('Delete this file?')) return;
+    if(!confirm('Delete this file? Finished prints keep their history.')) return;
     try {
-      await api(`/api/files/${b.dataset.fid}`, {method:'DELETE'});
-      setStatus('✓ File deleted.');
-      loadAll();
+      // The server counts the prints still queued from this file and refuses
+      // once if there are any, rather than shortening the queue in silence
+      // (#F07).
+      if (await apiConfirm(`/api/files/${b.dataset.fid}`, {method:'DELETE'})) {
+        setStatus('✓ File deleted.');
+        loadAll();
+      }
     } catch(e){ setStatus('✗ Delete failed: '+e.message); }
   });
 }
@@ -709,122 +691,14 @@ uEl('upload-form').addEventListener('submit', async (e) => {
 });
 
 // --- File inspector (#47) ---------------------------------------------------
-// "Is there a way to see the print file before printing it?" — this is that. A
-// sliced 3mf has no model mesh in it, so there is nothing to render in 3D; what
-// it does have is the plate preview Bambu Studio baked in, the bounding box of
-// what's on the bed, and the entire resolved slicer profile. All three are read
-// off disk when the dialog opens (GET /api/files/{id}/analysis), so an old file
-// uploaded long before this existed shows just as much as a new one.
-const insDlg = document.getElementById('inspect-dialog');
-const iEl = id => document.getElementById(id);
-let insFileId = null;
-
-document.getElementById('ins-close').onclick = () => insDlg.close();
-
-const mm = v => v == null ? '—' : `${(+v).toFixed(1)} mm`;
-const dims = a => (a && a.length) ? a.map(v => (+v).toFixed(1)).join(' × ') + ' mm' : '—';
-
-async function inspect(fileId, plate) {
-  const f = files.find(x => x.id === fileId);
-  if (!f) return;
-  insFileId = fileId;
-  iEl('ins-title').textContent = f.original_filename;
-  iEl('ins-body').innerHTML = '<p class="muted">Reading the file…</p>';
-  if (!insDlg.open) insDlg.showModal();
-  let a;
-  try {
-    a = await api(`/api/files/${fileId}/analysis${plate ? '?plate='+plate : ''}`);
-  } catch(e) {
-    iEl('ins-body').innerHTML = `<div class="alert-error">Could not read it: ${esc(e.message)}</div>`;
-    return;
-  }
-  renderInspect(a, f);
-}
-
-function figure(k, v) {
-  return `<div class="ins-fig"><div class="k">${k}</div><div class="v">${v}</div></div>`;
-}
-
-function renderInspect(a, f) {
-  if (!a.ok || !a.plate) {
-    iEl('ins-body').innerHTML = `<div class="alert-error">Nothing to show: ${
-      esc(a.error || 'this file could not be parsed')}</div>`;
-    return;
-  }
-  const p = a.plate;
-  const src = `/api/files/${a.file.id}/thumbnail?plate=${p.index}&v=${(f.sha256||'').slice(0,8)}`;
-  const figs = [
-    figure('Print time', fmtTime(p.prediction_s)),
-    figure('Filament', p.weight_g != null ? (+p.weight_g).toFixed(1)+' g' : '—'),
-    figure('Objects', p.object_count || '—'),
-    // The parts' own box — the prime tower is on the plate but isn't a part of
-    // anything, so it's kept out of this and shown as the bed footprint below.
-    figure('Size', dims(p.size_mm)),
-    figure('Layers', p.layers != null ? `${p.layers} × ${
-      p.objects[0] && p.objects[0].layer_height ? p.objects[0].layer_height+' mm' : ''}`.trim() : '—'),
-    figure('Nozzle', mm(p.nozzle_mm)),
-  ].join('');
-
-  const plateSwitch = a.plate_indexes.length > 1
-    ? `<div class="ins-plates">${a.plate_indexes.map(i =>
-        `<button class="btn sm ${i===p.index?'':'ghost'} plate-btn" data-plate="${i}">Plate ${i}</button>`).join('')}
-       </div>` : '';
-
-  const fits = (p.fits||[]).filter(x => x.fits !== null);
-  const fitHtml = fits.length ? `<div class="ins-sec"><h3>Fits on</h3><div class="ins-fits">${
-    fits.map(x => `<span class="fit ${x.fits?'yes':'no'}" title="${esc(x.model)} build volume ${
-      x.volume_mm.join(' × ')} mm">${x.fits?'✓':'✗'} ${esc(x.model)}</span>`).join('')
-    }</div></div>` : '';
-
-  const filaments = (p.filaments||[]).length ? `<div class="ins-sec"><h3>Filament</h3>
-    <table class="ins-tbl">${p.filaments.map(fl => `<tr>
-      <td class="k"><span class="swatch" style="background:${cssColor(fl.color)}"></span>${
-        esc(fl.type||'filament')}</td>
-      <td>${fl.used_g != null ? (+fl.used_g).toFixed(2)+' g' : '—'}${
-        fl.used_m != null ? ` <span class="muted">· ${(+fl.used_m).toFixed(2)} m</span>` : ''}</td>
-      </tr>`).join('')}</table></div>` : '';
-
-  const objects = (p.objects||[]).length ? `<div class="ins-sec"><h3>On the plate</h3>
-    <table class="ins-tbl">${p.objects.map(o => `<tr>
-      <td class="k">${esc(o.name)}</td>
-      <td>${dims(o.size_mm)}${o.layer_height?` <span class="muted">· ${o.layer_height} mm layers</span>`:''}</td>
-      </tr>`).join('')}
-      ${p.bed_footprint_mm ? `<tr><td class="k">Used on the bed</td><td>${
-        dims(p.bed_footprint_mm)}<span class="muted"> — including any prime tower</span></td></tr>`:''}
-      </table></div>` : '';
-
-  // The settings sheet. The server picks and labels these — 545 keys come out of
-  // the gcode and dumping them all would answer nothing.
-  const settings = (p.settings||[]).length ? `<div class="ins-sec"><h3>Sliced with</h3>
-    <table class="ins-tbl">${p.settings.map(s =>
-      `<tr><td class="k">${esc(s.label)}</td><td>${esc(s.value)}</td></tr>`).join('')}
-    </table></div>`
-    : `<div class="ins-sec"><h3>Sliced with</h3><p class="muted up-hint">This export
-       carries no settings block — it was made by an older Bambu Studio, or by
-       another slicer.</p></div>`;
-
-  iEl('ins-body').innerHTML = `${plateSwitch}
-    <div class="ins-top">
-      <img class="ins-img" src="${src}" alt="Plate ${p.index} preview"
-           onerror="this.style.visibility='hidden'">
-      <div class="ins-figs">${figs}</div>
-    </div>
-    ${fitHtml}${objects}${filaments}${settings}
-    <p class="muted up-hint" style="margin-top:14px">${esc(f.original_filename)} —
-      ${esc(fmtSize(a.file.size_bytes))}, plate ${p.index} of ${a.file.plate_count||1}${
-      a.sliced_with?`, Bambu Studio ${esc(a.sliced_with)}`:''}${
-      a.printer_model_id?`, sliced for ${esc(a.printer_model_id)}`:''}.</p>`;
-
-  iEl('ins-body').querySelectorAll('.plate-btn').forEach(b =>
-    b.onclick = () => inspect(insFileId, +b.dataset.plate));
-}
-
-// A slicer colour is '#RRGGBB' or 'RRGGBBAA' off the wire. Anything that isn't
-// plainly hex is dropped rather than interpolated into a style attribute.
-function cssColor(c) {
-  const hex = String(c||'').replace('#','').slice(0,6);
-  return /^[0-9a-fA-F]{6}$/.test(hex) ? '#'+hex : 'transparent';
-}
+// The dialog and all of its rendering live in static/js/inspector.js, loaded by
+// the _inspector.html include above, because the queue opens the same one (#50).
+// This page only decides what to open it on: a file row, at whichever plate the
+// caller cares about (null = the file's first).
+const inspect = (fileId, plate) => openInspector(fileId, {
+  plate,
+  name: (files.find(f => f.id === fileId) || {}).original_filename,
+});
 
 // --- Parts, in the library rather than beside it (#45) ---------------------
 // "Manage parts" was a modal listing every part with its own add form, edit and

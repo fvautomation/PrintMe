@@ -96,6 +96,12 @@ class Settings(BaseSettings):
     # real data, so an unbounded error log is a way to fill the volume.
     log_retention_days: int = 14
     log_max_rows: int = 5000
+    # Of `log_max_rows`, the most that may be browser-sourced. Any signed-in
+    # user can POST client errors, and every distinct message is its own row, so
+    # without a separate ceiling a scripted caller could push the table to its
+    # cap and evict every server-side WARNING and ERROR older than the flood —
+    # emptying the one copy operators can reach (#F18). 0 disables the sub-cap.
+    log_max_client_rows: int = 1000
     # Identical records arriving within this window become one row with a
     # count, instead of burying every other problem. 0 disables collapsing.
     log_dedupe_window_s: int = 60
@@ -115,6 +121,14 @@ class Settings(BaseSettings):
     # every blip. A printer that is really off still goes offline, one window
     # later — set 0 to report the raw socket state.
     printer_offline_grace: float = 15.0
+
+    # Hours a day the fleet is actually expected to be printing. It exists only
+    # to turn a queue's total print time into a number of days (#52): "26h 15m
+    # queued" doesn't answer "will this be done this week?" and 24 does. Left at
+    # round-the-clock, because a queue deep enough to ask has the machines run
+    # overnight; set it to the length of a staffed shift where plates only get
+    # changed while someone is in, and every days figure follows.
+    queue_print_hours_per_day: float = 24.0
 
     # Log prints started outside PrintMe (Bambu Studio / Handy / touchscreen)
     # by adopting them from printer telemetry, so the log book and stats are

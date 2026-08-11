@@ -23,7 +23,7 @@ from files import service as files_service
 from files.models import Part, PrintFile
 from files.schemas import PartCreate
 from files.service import stored_path
-from files.threemf import materials_of, plate_of
+from files.threemf import materials_of
 from jobs.models import (
     ACTIVE_STATES,
     CANCELLED,
@@ -71,13 +71,31 @@ class AmsMappingError(JobError):
 
 # --- queries ---
 def list_jobs(db: Session, printer_id: int | None = None,
-              status: str | None = None, limit: int = 200) -> list[Job]:
+              status: str | None = None, limit: int | None = 200,
+              open_only: bool = False, history_only: bool = False) -> list[Job]:
+    """Jobs, newest first. `limit=None` means every match.
+
+    `open_only` (queued + starting + printing) and `history_only` (terminal) are
+    the two halves the Jobs page needs, and they need different treatment: a
+    queue that is missing rows is wrong — it is the work list people order by
+    hand, and "Start next" would run something the page never showed — whereas a
+    log book is unbounded and has to be capped somewhere. Both used to come out
+    of one 200-row call, so bulk-queueing 250 runs filled the response with
+    queued rows, emptied the log book entirely, and silently dropped the 50
+    *oldest* queue entries: the ones at the front (#F09).
+    """
     stmt = select(Job)
     if printer_id is not None:
         stmt = stmt.where(Job.printer_id == printer_id)
     if status is not None:
         stmt = stmt.where(Job.status == status)
-    stmt = stmt.order_by(Job.created_at.desc()).limit(limit)
+    if open_only:
+        stmt = stmt.where(Job.status.not_in(TERMINAL_STATES))
+    if history_only:
+        stmt = stmt.where(Job.status.in_(TERMINAL_STATES))
+    stmt = stmt.order_by(Job.created_at.desc())
+    if limit is not None:
+        stmt = stmt.limit(limit)
     return list(db.scalars(stmt))
 
 
@@ -136,24 +154,28 @@ def plate_estimate(pf: PrintFile | None, plate: int) -> PlateEstimate:
     if pf is None:
         return PlateEstimate(None, None, [])
     plates = json.loads(pf.plates_json) if pf.plates_json else []
-    mats = materials_of(plates, plate)
-    target = plate_of(plates, plate)
-    if target is None:
-        # No slice info for that index: an unverified file (nothing parsed), or a
-        # plate number typed in by hand. The file's totals are the best answer
-        # left, and for the single-plate export that is the normal case they are
-        # the same numbers.
-        return PlateEstimate(pf.total_time_s or None, pf.total_weight_g or None, mats)
-    return PlateEstimate(target.get("prediction_s") or None,
-                         target.get("weight_g") or None, mats)
+    # Straight through the file's own per-plate accessors, which carry the
+    # "no slice info for that index -> the file's totals" fallback. The estimate
+    # shown on the queue and the figure the finished print is credited with
+    # (jobs.models.effective_filament_g) then read the same number by
+    # construction — them disagreeing is exactly the bug this shape prevents.
+    return PlateEstimate(pf.time_for_plate(plate), pf.weight_for_plate(plate),
+                         materials_of(plates, plate))
 
 
 # --- create / queue management ---
-def create_jobs(db: Session, data: JobCreate) -> list[Job]:
+def create_jobs(db: Session, data: JobCreate,
+                request_id: int | None = None) -> list[Job]:
     """Queue one or more identical jobs (#16 bulk `copies`).
 
     `printer_id` may be None -> the job(s) land in the general backlog (#13).
     Returns the created jobs in queue order.
+
+    `request_id` is a keyword rather than a field on `JobCreate` deliberately:
+    it records that these prints were approved to fill a request (#F29), which
+    is something only the approval path knows. Taking it off the request body
+    would let anyone posting to /api/jobs attribute prints to any request they
+    could name.
     """
     pf = db.get(PrintFile, data.file_id)
     if not pf:
@@ -167,6 +189,16 @@ def create_jobs(db: Session, data: JobCreate) -> list[Job]:
     if copies < 1 or copies > MAX_COPIES:
         raise JobError(f"Copies must be between 1 and {MAX_COPIES}")
 
+    # The plate has to be one the file actually exports (#F16). The Plate box is
+    # a free number input, and a plate that isn't there fails nowhere until the
+    # printer refuses it: the estimate quietly falls back, AMS preflight finds no
+    # filaments and maps nothing, and the queue row reads as a perfectly ordinary
+    # job right up until someone is standing at the machine.
+    plate = data.plate or pf.selected_plate
+    problem = files_service.plate_error(pf, plate)
+    if problem:
+        raise JobError(problem)
+
     pos = _next_position(db, data.printer_id)
     jobs: list[Job] = []
     for i in range(copies):
@@ -174,7 +206,8 @@ def create_jobs(db: Session, data: JobCreate) -> list[Job]:
             printer_id=data.printer_id,
             file_id=pf.id,
             part_id=pf.part_id,
-            plate=data.plate or pf.selected_plate,
+            request_id=request_id,
+            plate=plate,
             quantity=(data.quantity if data.quantity is not None
                       else pf.quantity_per_print),
             use_ams=data.use_ams,
@@ -226,8 +259,19 @@ def move_to_queue(db: Session, job: Job, printer_id: int | None) -> Job:
     return job
 
 
-def reorder(db: Session, printer_id: int, job_ids: list[int]) -> None:
-    jobs = {j.id: j for j in queue_for_printer(db, printer_id)}
+def reorder(db: Session, printer_id: int | None, job_ids: list[int]) -> None:
+    """Renumber one queue's positions to the order given.
+
+    `printer_id=None` is the general queue, the same way it is everywhere else
+    (#13, #43) — the backlog is ordered on `position` too, so with drag-and-drop
+    (#53) there is finally a way to say what that order is. Ids that aren't in
+    the named queue are ignored rather than refused: the page sends the order it
+    was showing, and a job someone else started or moved in the meantime is not
+    a reason to drop the rest of the change.
+    """
+    queue = (backlog(db) if printer_id is None
+             else queue_for_printer(db, printer_id))
+    jobs = {j.id: j for j in queue}
     for pos, jid in enumerate(job_ids):
         if jid in jobs:
             jobs[jid].position = pos
@@ -322,13 +366,21 @@ class AmsResolution(NamedTuple):
 
 
 def _ams_mapping_for(pf: PrintFile, plate: int,
-                     trays: list[AMSTray] | None = None) -> AmsResolution:
+                     trays: list[AMSTray] | None = None,
+                     slots: dict[int, int] | None = None) -> AmsResolution:
     """Resolve the ams_mapping array by matching plate filaments to loaded trays.
 
     The array is indexed by tool index (`fid-1`); unused slots are padded with
     -1. The value is the AMS tray to load for that filament, resolved by
     matching filament type + color against the printer's live AMS state so the
     mapping stays correct even when trays are reloaded in a different order.
+
+    `slots` (#54) is the caller's explicit choice for a tool, taken as given and
+    matched against nothing: type-and-colour matching is right whenever only one
+    tray holds what the plate needs, and wrong in the one case it cannot decide —
+    two trays of the same material where it matters which spool gets used down.
+    An overridden tool is never reported unmatched, because there is nothing left
+    to resolve. Validate the values with `resolve_slots` first.
 
     When a filament has no compatible tray, that slot falls back to an identity
     map (tray = tool index) -- the slicer's own assumption -- and the filament
@@ -342,12 +394,17 @@ def _ams_mapping_for(pf: PrintFile, plate: int,
         return AmsResolution([0], [])
 
     trays = trays or []
+    slots = slots or {}
     have_ams = any(not t.empty and t.type for t in trays)
     mapping = [-1] * (max(filaments) + 1)
     unmatched: list[dict] = []
     used: set[int] = set()
     for tool in sorted(filaments):
         fil = filaments[tool]
+        if tool in slots:
+            mapping[tool] = slots[tool]
+            used.add(slots[tool])
+            continue
         best: AMSTray | None = None
         best_key: tuple | None = None
         for tray in trays:
@@ -374,6 +431,118 @@ def _ams_mapping_for(pf: PrintFile, plate: int,
     return AmsResolution(mapping, unmatched)
 
 
+# --- choosing the slot by hand (#54) ---
+# Auto-matching answers "is the filament this plate needs loaded somewhere?".
+# It cannot answer "which of the two PLA spools should this print burn down?",
+# because that is a decision about the shop, not about the file: the nearly-empty
+# one so it gets finished off, or the full one so a 9-hour print doesn't run out.
+# So the resolved mapping is offered as a default and every loaded tray beside it,
+# and an explicit choice is taken as given.
+
+
+def tray_label(tray: AMSTray) -> str:
+    """The name printed on the machine: units are lettered, slots start at 1."""
+    return f"{chr(ord('A') + tray.unit)}{tray.slot + 1}"
+
+
+class TrayOption(NamedTuple):
+    """One AMS tray, as something to pick from."""
+    tray: int                    # the ams_mapping value: unit * 4 + slot
+    unit: int
+    slot: int
+    label: str                   # "A1"
+    type: str | None
+    color: str | None
+    empty: bool
+
+
+class FilamentSlot(NamedTuple):
+    """One filament the plate needs, and where it would come from."""
+    tool: int                    # ams_mapping index (sliced filament id - 1)
+    label: str                   # "ASA (#000000)"
+    type: str | None
+    color: str | None
+    used_g: float | None
+    # The tray auto-matching resolved, or None when nothing compatible is loaded
+    # (in which case start_job would fall back to the identity map and warn).
+    tray: int | None
+
+
+class AmsPlan(NamedTuple):
+    filaments: list[FilamentSlot]
+    trays: list[TrayOption]
+
+
+def ams_plan(pf: PrintFile | None, plate: int, status) -> AmsPlan:
+    """What each of a plate's filaments would be taken from, and what else is in.
+
+    Both halves come from the same functions start_job uses — `_plate_filaments`
+    and `_ams_mapping_for` — so the dialog's "Auto" default is provably the tray
+    the print would actually use if nothing were chosen.
+    """
+    trays_in = list(status.ams) if (status and status.online) else []
+    options = [TrayOption(tray=_global_tray(t), unit=t.unit, slot=t.slot,
+                          label=tray_label(t), type=t.type, color=t.color,
+                          empty=t.empty)
+               for t in sorted(trays_in, key=_global_tray)]
+    if pf is None:
+        return AmsPlan([], options)
+    filaments = _plate_filaments(pf, plate)
+    resolution = _ams_mapping_for(pf, plate, trays_in)
+    loaded = {o.tray for o in options if not o.empty}
+    out: list[FilamentSlot] = []
+    for tool in sorted(filaments):
+        fil = filaments[tool]
+        # The resolved value is only a *tray* when it came from a real match; the
+        # identity fallback is a tool index that happens to look like one.
+        picked = (resolution.mapping[tool]
+                  if tool < len(resolution.mapping) else None)
+        out.append(FilamentSlot(
+            tool=tool, label=_fil_label(fil), type=fil.get("type"),
+            color=_norm_color(fil.get("color")), used_g=fil.get("used_g"),
+            tray=picked if picked in loaded else None))
+    return AmsPlan(out, options)
+
+
+def resolve_slots(pf: PrintFile | None, plate: int,
+                  slots: dict[int, int] | None,
+                  trays: list[AMSTray] | None) -> dict[int, int]:
+    """Check explicit tray choices against the plate and the printer (#54).
+
+    Refused before any side effect, so a bad choice is a 4xx rather than a file
+    already on the SD card. What is *not* refused is a tray whose material
+    differs from the filament the plate was sliced in: the chooser shows every
+    tray's material next to every filament's, so picking a mismatch is a decision
+    (a tray whose RFID reads wrong, or a substitution someone has thought about)
+    and not a slip. It is logged where the mapping is, so the print that comes
+    off wrong has a record saying why.
+    """
+    if not slots:
+        return {}
+    filaments = _plate_filaments(pf, plate) if pf is not None else {}
+    if not filaments:
+        raise JobError("That plate has no filament information to map")
+    by_tray = {_global_tray(t): t for t in (trays or [])}
+    if not by_tray:
+        raise JobError("The printer is not reporting any AMS trays right now")
+    out: dict[int, int] = {}
+    for tool, chosen in slots.items():
+        if tool not in filaments:
+            raise JobError(f"Plate {plate} does not use filament {tool + 1}")
+        tray = by_tray.get(chosen)
+        if tray is None:
+            raise JobError(f"The printer has no AMS tray {chosen}")
+        if tray.empty:
+            raise JobError(f"AMS tray {tray_label(tray)} is empty")
+        want, got = _norm_type(filaments[tool].get("type")), _norm_type(tray.type)
+        if want and got and want != got:
+            logger.warning(
+                "AMS slot chosen by hand: filament %s wants %s but tray %s holds "
+                "%s", tool + 1, want, tray_label(tray), got)
+        out[tool] = chosen
+    return out
+
+
 def ams_preflight(pf: PrintFile | None, plate: int,
                   status) -> list[str] | None:
     """Filament labels a queued job needs but that aren't loaded in any tray.
@@ -390,7 +559,38 @@ def ams_preflight(pf: PrintFile | None, plate: int,
     return [_fil_label(f) for f in res.unmatched]
 
 
-def start_job(db: Session, job: Job, force: bool = False) -> Job:
+def _requeue(db: Session, job: Job) -> None:
+    """Put a job that failed to start back in its queue, at the front (#F20).
+
+    Not by restoring its old position: `_next_position` counts only QUEUED rows,
+    so while this job sat in STARTING for the length of a blocking FTP upload,
+    anything queued behind it was handed the very position it is about to
+    reclaim. Two rows then shared one position, and since the page sorts on
+    position alone it listed them in the opposite order to the one
+    `queue_for_printer` resolves — so "Start next" started a different job from
+    the one shown at the top.
+
+    The front, rather than the back, because this job was next: a transfer that
+    failed is a retry, not a loss of turn.
+    """
+    others = [j for j in queue_for_printer(db, job.printer_id) if j.id != job.id]
+    job.status = QUEUED
+    job.position = 0
+    for i, other in enumerate(others, start=1):
+        other.position = i
+    db.commit()
+
+
+def start_job(db: Session, job: Job, force: bool = False,
+              slots: dict[int, int] | None = None) -> Job:
+    """Send a queued job to its printer.
+
+    `slots` (#54) pins individual filaments to individual AMS trays for *this
+    start*; everything left out is matched by type and colour as before. It is
+    deliberately not stored on the job: which spool to run down is a judgement
+    made in front of the machine at the moment of starting, and a queued "take
+    this from A3" would still be pointing at A3 a week and three reloads later.
+    """
     if job.status != QUEUED:
         raise JobError(f"Job is '{job.status}', not queued")
     if job.printer_id is None:
@@ -410,7 +610,8 @@ def start_job(db: Session, job: Job, force: bool = False) -> Job:
     #    filament isn't loaded in a tray -- unless the user forces it.
     if job.use_ams:
         trays = status.ams if status else None
-        resolution = _ams_mapping_for(pf, job.plate, trays)
+        chosen = resolve_slots(pf, job.plate, slots, trays)
+        resolution = _ams_mapping_for(pf, job.plate, trays, slots=chosen)
         if resolution.unmatched and not force:
             missing = [_fil_label(f) for f in resolution.unmatched]
             raise AmsMappingError(
@@ -419,6 +620,12 @@ def start_job(db: Session, job: Job, force: bool = False) -> Job:
                 missing)
         ams_mapping = resolution.mapping
     else:
+        # Nothing to choose from: this job prints off the external spool, and
+        # `[255]` is the protocol's way of saying so (docs/bambu-lan-protocol.md).
+        # Accepting slots here would be accepting an instruction we then drop.
+        if slots:
+            raise JobError("This job is set to print without the AMS, so there "
+                           "is no tray to choose")
         ams_mapping = [255]
 
     # 1. Clear a lingering FAILED/error state so the printer will accept the job.
@@ -435,11 +642,16 @@ def start_job(db: Session, job: Job, force: bool = False) -> Job:
         ftp_upload(printer.ip_address, printer.access_code,
                    str(stored_path(pf)), job.remote_name)
     except Exception as exc:  # noqa: BLE001
-        job.status = QUEUED  # revert so the user can retry
-        db.commit()
+        _requeue(db, job)     # revert so the user can retry
         raise JobError(f"File transfer failed: {exc}")
 
     # 3. Send the MQTT start command.
+    #    Drop the previous print's progress from the cached snapshot first: it is
+    #    delta-merged, so `mc_percent` still reads 100 from the print that just
+    #    finished, and the JobMonitor treats 100 as completion (#F03). Before,
+    #    not after, because the monitor sweeps every 3s and this job is about to
+    #    become the printer's active one.
+    client.forget_print_progress()
     logger.info("job %s: start_print file=%s plate=%s use_ams=%s ams_mapping=%s",
                 job.id, job.remote_name, job.plate, job.use_ams, ams_mapping)
     ok = client.start_print(
@@ -448,8 +660,7 @@ def start_job(db: Session, job: Job, force: bool = False) -> Job:
         subtask_name=(pf.original_filename or "job")[:60],
     )
     if not ok:
-        job.status = QUEUED
-        db.commit()
+        _requeue(db, job)
         raise JobError("Printer rejected the start command")
 
     job.status = PRINTING
@@ -470,12 +681,28 @@ def start_next(db: Session, printer_id: int, force: bool = False) -> Job:
 
 
 def cancel_job(db: Session, job: Job) -> Job:
+    # Imported here, not at module scope: jobs.monitor imports this module, so
+    # the other direction can only be a late one.
+    from jobs.monitor import monitor
+
     if job.status in (SUCCESS, FAILED, CANCELLED):
         raise JobError("Job already finished")
     if job.status in ACTIVE_STATES:
         client = manager.get_client(job.printer_id)
         if client:
-            client.stop_print()
+            if not client.stop_print():
+                logger.warning("job %s: stop command was not accepted by printer "
+                               "%s — cancelling the row anyway", job.id,
+                               job.printer_id)
+        # Tell the monitor this print is done with before the row stops being
+        # active. A cancel happens on a request thread, so the sweep never
+        # observes the transition — without this it finds a printer still
+        # reporting RUNNING and no active job, and adopts the cancelled print
+        # as a new "external" one that goes on to credit production (#F02).
+        status = manager.status(job.printer_id)
+        monitor.note_concluded(
+            job.printer_id,
+            (status.subtask_name if status else None) or job.remote_name)
     job.status = CANCELLED
     job.ended_at = datetime.now()
     db.commit()
@@ -761,6 +988,13 @@ def guess_for_part(db: Session, part_id: int, quantity: int = 1) -> PartGuess:
     of filament and time. It is only ever a *starting* number — the caller can
     override every field, and both the API and the form show it as editable.
 
+    Both halves of that ratio have to be the *same* plate. `quantity_per_print`
+    is the selected plate's object count, so the cost scaled by it is the
+    selected plate's cost — not `total_weight_g`/`total_time_s`, which sum every
+    plate in the export and were roughly doubling the prefill on a two-plate
+    file. Left untouched, which is the whole point of a prefill, that number
+    went into the stats.
+
     Lives here rather than in the page's JavaScript so the prefill the user sees
     and the fallback the API applies can never disagree.
     """
@@ -769,8 +1003,8 @@ def guess_for_part(db: Session, part_id: int, quantity: int = 1) -> PartGuess:
         return PartGuess(None, None, None, None)
     per_run = max(1, pf.quantity_per_print or 1)
     runs = max(1, quantity) / per_run
-    grams = round((pf.total_weight_g or 0.0) * runs, 1) or None
-    minutes = round((pf.total_time_s or 0) / 60 * runs, 1) or None
+    grams = round((pf.plate_weight_g or 0.0) * runs, 1) or None
+    minutes = round((pf.plate_time_s or 0) / 60 * runs, 1) or None
     mats = pf.materials
     return PartGuess(grams, minutes, mats[0] if mats else None,
                      pf.original_filename)
@@ -798,7 +1032,14 @@ def resolve_part(db: Session, part_id: int | None,
     existing = files_service.get_part_by_name(db, name)
     if existing:
         return existing
-    return files_service.create_part(db, PartCreate(name=name))
+    try:
+        return files_service.create_part(db, PartCreate(name=name))
+    except files_service.PartError as exc:
+        # create_part re-checks the name it is about to store. Reaching this
+        # means the lookup above and that check disagreed — a race, or a legacy
+        # row whose stored name predates normalisation. Either way it is a 4xx
+        # for the caller, not a traceback.
+        raise JobError(str(exc))
 
 
 def record_manual_print(db: Session, printer_id: int, printed_on: date,

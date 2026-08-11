@@ -63,7 +63,7 @@
     <label class="chk"><input name="use_ams" id="in-ams" type="checkbox" checked> Use AMS</label>
     <div class="dialog-actions">
       <button type="button" id="add-cancel" class="btn ghost">Cancel</button>
-      <button class="btn">Queue it</button>
+      <button class="btn" id="add-submit">Queue it</button>
     </div>
     <div id="add-error" class="alert-error" style="display:none"></div>
   </form>
@@ -109,7 +109,7 @@
     <label>Note<input id="pp-note" maxlength="200" placeholder="optional"></label>
     <div class="dialog-actions">
       <button type="button" id="pp-cancel" class="btn ghost">Cancel</button>
-      <button class="btn">Log it</button>
+      <button class="btn" id="pp-submit">Log it</button>
     </div>
     <div id="pp-error" class="alert-error" style="display:none"></div>
   </form>
@@ -161,6 +161,29 @@
   </form>
 </dialog>
 
+<!-- Which AMS tray each filament comes from (#54). Matching by material and
+     colour is right whenever only one tray holds what the plate needs; it cannot
+     decide between two spools of the same stuff, and that is exactly when it
+     matters — finish off the nearly-empty one, or start the full one so a 9-hour
+     print doesn't run out at 3am. So: the resolved tray as the default, every
+     loaded tray beside it, and the choice applies to this start only. -->
+<dialog id="ams-dialog">
+  <form id="ams-form">
+    <h2>Filament slots</h2>
+    <p class="muted dlg-note" id="ams-what"></p>
+    <div id="ams-rows"></div>
+    <p class="muted dlg-note" id="ams-hint"></p>
+    <div class="dialog-actions">
+      <button type="button" id="ams-cancel" class="btn ghost">Cancel</button>
+      <button class="btn" id="ams-start">Start print</button>
+    </div>
+    <div id="ams-error" class="alert-error" style="display:none"></div>
+  </form>
+</dialog>
+
+{# The print-file inspector (#47), opened from a queue row (#50). #}
+{% include "_inspector.html" %}
+
 <style>
 /* Page-specific only — .btn/.tbl/.badge/dialog/.page-head come from app.css (#27). */
 .head-btns{display:flex;gap:8px;flex-wrap:wrap}
@@ -178,6 +201,17 @@
 .qrow{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border)}
 .qrow .idx{color:var(--muted);width:22px}
 .qrow .lbl{flex:1}
+/* Drag to reorder (#53). The grab cursor is on the two non-interactive parts of
+   the row — the position number and the label — because those are what you reach
+   for; the buttons and the Move-to select opt out of dragging entirely so a click
+   on them stays a click. ▲▼ stay for touch and the keyboard, which HTML5 drag
+   and drop serves neither of. */
+.qrow[draggable=true] .idx,.qrow[draggable=true] .lbl{cursor:grab}
+.qrow.dragging{opacity:.45}
+/* Where the row would land. Drawn on the row being dragged over rather than as a
+   separate element, so nothing is inserted into a list we then read back. */
+.qrow.drop-before{box-shadow:inset 0 2px 0 var(--accent)}
+.qrow.drop-after{box-shadow:inset 0 -2px 0 var(--accent)}
 /* What this print costs, next to the name it belongs to (#44): print order is
    chosen on time and filament, and reading it off the Files page meant leaving
    the queue. Inline in the label so the phone layout needs no extra rule. */
@@ -202,6 +236,20 @@
    field row assumes, and at that basis they'd wrap to 2+1 for no reason. */
 #add-dialog .two label{flex-basis:80px}
 .ams-warn{margin-left:8px;font-size:11px;padding:1px 7px;border-radius:999px;white-space:nowrap;cursor:help;background:rgba(234,179,8,.15);color:#fde047;border:1px solid #eab308}
+/* Same badge, but for a role that can do something about it: it opens the slot
+   chooser, which is the fix (#54). */
+button.ams-warn{font:inherit;font-size:11px;cursor:pointer}
+button.ams-warn:hover{background:rgba(234,179,8,.3)}
+
+/* Filament slots (#54). A label per filament, its select beside it rather than
+   under it — the dialog default is a column, and a stack of eight boxes for four
+   filaments reads as eight unrelated fields. */
+#ams-dialog{width:min(520px,calc(100vw - 32px))}
+#ams-rows{display:flex;flex-direction:column;gap:8px}
+.ams-row{flex-direction:row;align-items:center;gap:10px;color:var(--text)}
+.ams-row .ams-fil{flex:1;min-width:0;overflow-wrap:anywhere}
+.ams-row select{flex:0 1 200px;min-width:0}
+.ams-mismatch{color:#fde047}
 
 @media (max-width:640px){
   /* A queue row is label + five controls; on a phone it becomes two lines with
@@ -218,8 +266,15 @@
 {% block scripts %}
 <script>
 const CAN_OPERATE = {{ 'true' if request.state.role in ('admin', 'operator') else 'false' }};
-let printers=[], files=[], jobs=[], parts=[];
+// QUEUE_PRINT_HOURS_PER_DAY (core/config.py), used to turn a queue's total print
+// time into days (#52). It is the one assumption behind that figure, so it is a
+// deployment setting rather than a constant buried in here.
+const QUEUE_HOURS_PER_DAY = {{ queue_hours_per_day }};
+let printers=[], files=[], jobs=[], parts=[], history=[];
 const ACTIVE=['starting','printing'];
+// How much of the log book one page load pulls down. The queues are fetched
+// separately and in full — see loadAll() — so this caps only the history table.
+const HISTORY_LIMIT=200;
 const fmtDate=s=>s?new Date(s).toLocaleString():'—';
 // esc() comes from static/js/app.js. A local `const esc` collided with that
 // global and threw at script instantiation, taking every handler on this page
@@ -232,10 +287,17 @@ async function loadAll(){
   try{
     // /api/files is require_operator — a viewer would 403 forever on it, so
     // only fetch it when it's actually needed (the add-to-queue dialog).
-    const calls=[api('/api/printers'),api('/api/jobs')];
+    // Two calls, not one (#F09). The queues are a work list and have to be
+    // complete — a 200-row mixed fetch dropped the *oldest* queued rows, which
+    // are the ones at the front, and a bulk add of 250 filled the response with
+    // queued jobs and emptied the log book entirely. So: every open job, and a
+    // capped page of finished ones.
+    const calls=[api('/api/printers'),api('/api/jobs?view=open'),
+                 api('/api/jobs?view=history&limit='+HISTORY_LIMIT)];
     if(CAN_OPERATE) calls.push(api('/api/files'));
     const res=await Promise.all(calls);
-    printers=res[0]; jobs=res[1]; files=CAN_OPERATE?res[2]:[];
+    printers=res[0]; jobs=[...res[1],...res[2]]; history=res[2];
+    files=CAN_OPERATE?res[3]:[];
   }catch(e){
     err.textContent=`Could not load queues: ${e.message}. Retrying…`;
     err.style.display='block';
@@ -268,7 +330,7 @@ function render(){
       const ad=document.createElement('div'); ad.className='active';
       ad.innerHTML=`<span class="badge ${esc(active.status)}">${esc(active.status)}</span>
         ${active.source==='external'?'<span class="badge external" title="Started outside PrintMe — being logged automatically">external</span>':''}
-        <span>${esc(jobLabel(active))}</span>
+        <span>${esc(jobLabel(active))}${insBtn(active)}</span>
         <div class="progress-bar"><i style="width:${+pct}%"></i></div>
         <span class="muted">${+pct}% · ${esc(s.remaining_min??0)}m</span>
         ${CAN_OPERATE ? `<button class="btn sm danger cancel" data-id="${esc(active.id)}">Cancel</button>` : ''}`;
@@ -282,16 +344,22 @@ function render(){
                .map(o=>`<option value="${esc(o.id)}">→ ${esc(o.name)}</option>`).join('');
     queue.forEach((j,i)=>{
       const r=document.createElement('div'); r.className='qrow';
+      r.dataset.jid=j.id;
+      // The ⚠ is a button for anyone who can act on it: the fix for "that spool
+      // isn't in" is naming the tray it *is* in, which is this same dialog (#54).
       const miss=(j.ams_missing&&j.ams_missing.length)
-        ? `<span class="ams-warn" title="Not loaded in any AMS tray: ${esc(j.ams_missing.join(', '))}">⚠ AMS</span>` : '';
+        ? (CAN_OPERATE
+            ? `<button type="button" class="ams-warn slots" data-id="${esc(j.id)}" title="Not loaded in any AMS tray: ${esc(j.ams_missing.join(', '))} — click to pick a tray by hand">⚠ AMS</button>`
+            : `<span class="ams-warn" title="Not loaded in any AMS tray: ${esc(j.ams_missing.join(', '))}">⚠ AMS</span>`) : '';
       r.innerHTML=`<span class="idx">${i+1}</span>
-        <span class="lbl">${j.part_name?esc(j.part_name)+' — ':''}${esc(j.file_name)} <span class="muted">×${esc(j.quantity)}, plate ${esc(j.plate)}</span>${miss}<span class="qmeta">${jobMeta(j)}</span></span>
+        <span class="lbl">${j.part_name?esc(j.part_name)+' — ':''}${esc(j.file_name)}${insBtn(j)} <span class="muted">×${esc(j.quantity)}, plate ${esc(j.plate)}</span>${miss}<span class="qmeta">${jobMeta(j)}</span></span>
         ${CAN_OPERATE ? `
         <button class="btn sm ghost up" data-id="${esc(j.id)}" ${i===0?'disabled':''}>▲</button>
         <button class="btn sm ghost down" data-id="${esc(j.id)}" ${i===queue.length-1?'disabled':''}>▼</button>
         <select class="move-sel" data-id="${esc(j.id)}" title="Move this job to another queue">
           <option value="">Move to…</option>${moveOpts}
         </select>
+        ${j.use_ams?`<button class="btn sm ghost slots" data-id="${esc(j.id)}" title="Choose which AMS slot each filament comes from, then start">Slots…</button>`:''}
         <button class="btn sm start-one" data-id="${esc(j.id)}" ${(!active&&s.online)?'':'disabled'}>Start</button>
         <button class="btn sm ghost del" data-id="${esc(j.id)}">✕</button>` : ''}`;
       el.appendChild(r);
@@ -306,6 +374,12 @@ function render(){
     el.querySelectorAll('.del').forEach(b=>b.onclick=()=>act(`/api/jobs/${b.dataset.id}`,'DELETE'));
     el.querySelectorAll('.up').forEach(b=>b.onclick=()=>move(p.id,queue,+b.dataset.id,-1));
     el.querySelectorAll('.down').forEach(b=>b.onclick=()=>move(p.id,queue,+b.dataset.id,1));
+    el.querySelectorAll('.slots').forEach(b=>b.onclick=()=>chooseSlots(+b.dataset.id));
+    bindInspect(el);
+    // Drag to reorder within this printer's queue (#53). Between queues is still
+    // "Move to…" — see the note there and in architecture.md (#43).
+    enableReorder(el, `printer-${p.id}`, queue.map(j=>j.id),
+                  `/api/printers/${p.id}/queue/reorder`);
     // Same endpoint as the backlog's "Assign to…" — a queue is only ever a
     // printer_id, and 'none' is the general one (#43). act() reloads, which
     // puts the select back on its "Move to…" placeholder.
@@ -335,8 +409,9 @@ const SRC_EMPTY={queue:'No prints started from a PrintMe queue yet.',
 function renderHistory(){
   const hb=document.getElementById('history-body'); hb.innerHTML='';
   const src=document.getElementById('src-filter').value;
-  const done=jobs.filter(j=>['success','failed','cancelled'].includes(j.status))
-                 .filter(j=>!src||j.source===src)
+  // `history` is its own fetch, so a full queue can never crowd the log book
+  // out of the page (#F09).
+  const done=history.filter(j=>!src||j.source===src)
                  .sort((a,b)=>new Date(b.ended_at||b.created_at)-new Date(a.ended_at||a.created_at));
   if(!done.length){
     hb.innerHTML=`<tr><td colspan="10" class="muted">${src?SRC_EMPTY[src]:'No completed jobs yet.'}</td></tr>`;
@@ -368,6 +443,13 @@ function renderHistory(){
             ? ` <button class="btn sm ghost edit-btn row-edit" data-id="${j.id}"
                   title="Edit every field of this log entry">Edit</button>` : ''}</td></tr>`);
   }
+  // Say so when the log book is longer than the page. Silent truncation reads
+  // as "this is everything", which is the half of #F09 a bigger limit wouldn't
+  // have fixed.
+  if(history.length>=HISTORY_LIMIT)
+    hb.insertAdjacentHTML('beforeend',`<tr><td colspan="10" class="muted">`
+      +`Showing the most recent ${HISTORY_LIMIT} prints. Older ones are on `
+      +`<a href="/reports">Reports</a>.</td></tr>`);
   // Every affordance opens the same editor — which cell you reach for only says
   // which figure looked wrong (#39).
   hb.querySelectorAll('.edit-btn').forEach(b=>b.onclick=()=>editPrint(+b.dataset.id));
@@ -381,6 +463,96 @@ const jobLabel=j=>esc((j.part_name?j.part_name+' — ':'')+(j.file_name||j.remot
 // other file-supplied string; a multi-material plate shows every one it needs.
 const matHtml=ms=>(ms||[]).map(m=>`<span class="mat">${esc(m)}</span>`).join(' ');
 
+// --- Look inside the file a job will print (#50) ---------------------------
+// "Is this the right thing, sliced the right way?" is asked at the queue, not in
+// the file library — the queue is the list you are about to commit a machine to —
+// and the answer used to be a page away on /files. Same dialog, same endpoint
+// (static/js/inspector.js), opened at *this job's* plate: on a multi-plate export
+// plate 2 is a different print, a different time and often a different filament,
+// so the file's first plate would be the wrong thing to show.
+//
+// Operator-gated, because GET /api/files/{id}/analysis is: a viewer cannot read
+// the file library at all, so offering the button would only ever 403.
+const insBtn=j=>(CAN_OPERATE&&j.file_id)
+  ? `<button type="button" class="icon-btn ins" data-fid="${esc(j.file_id)}"
+       data-plate="${esc(j.plate)}" data-name="${esc(j.file_name||'')}"
+       title="Look inside: preview, size, supports and the settings it was sliced with">🔍</button>`
+  : '';
+function bindInspect(root){
+  root.querySelectorAll('.ins').forEach(b=>b.onclick=()=>openInspector(
+    +b.dataset.fid,{plate:+b.dataset.plate,name:b.dataset.name||null}));
+}
+
+// --- Drag a queue row to reorder it (#53) -----------------------------------
+// ▲▼ move one place per click, which is four clicks to pull the fifth job to the
+// front. They stay, though, and are not merely a fallback: HTML5 drag and drop
+// exists on neither a touch screen nor a keyboard, and this page gets used on a
+// phone standing next to a machine.
+//
+// Only *within* one queue. Dragging a row onto another printer's panel is
+// deliberately not a move — that is "Move to…", for the same reason it was chosen
+// over drag in the first place (#43): it works everywhere, and a queue position
+// means nothing in a queue it isn't in.
+let dragId=null, dragKey=null, dropAt=null, dropped=false, isDragging=false;
+
+function enableReorder(container, key, ids, url){
+  if(!CAN_OPERATE || ids.length<2) return;
+  const rows=[...container.querySelectorAll('.qrow[data-jid]')];
+  const clear=()=>rows.forEach(r=>r.classList.remove('drop-before','drop-after'));
+  for(const row of rows){
+    row.draggable=true;
+    row.title='Drag to reorder — or use ▲▼';
+    // A mousedown inside a draggable ancestor starts the drag instead of doing
+    // what the control does, so every control opts out. Without this, opening
+    // "Move to…" became a drag of the row it sits on.
+    row.querySelectorAll('button,select,input,a').forEach(el=>el.draggable=false);
+    row.addEventListener('dragstart',e=>{
+      dragId=+row.dataset.jid; dragKey=key; dropAt=null; dropped=false;
+      isDragging=true;
+      row.classList.add('dragging');
+      e.dataTransfer.effectAllowed='move';
+      // Firefox will not start a drag with nothing on the DataTransfer.
+      e.dataTransfer.setData('text/plain',String(dragId));
+    });
+    row.addEventListener('dragover',e=>{
+      if(dragKey!==key||dragId==null) return;   // another queue, or no drag
+      if(+row.dataset.jid===dragId){ clear(); dropAt=null; return; }
+      e.preventDefault();
+      const box=row.getBoundingClientRect();
+      const after=e.clientY>box.top+box.height/2;
+      clear();
+      row.classList.add(after?'drop-after':'drop-before');
+      dropAt={id:+row.dataset.jid,after};
+    });
+    // Two jobs. preventDefault, or the browser handles the drop itself (a
+    // navigation, for a row carrying text) and the reorder never runs. And record
+    // that a drop actually happened: `dragend` fires either way, so without this
+    // an abandoned drag — Escape, or letting go over the page furniture — would
+    // commit the last position the pointer happened to pass over.
+    row.addEventListener('drop',e=>{ e.preventDefault(); dropped=true; });
+    row.addEventListener('dragend',()=>{
+      const moved=+row.dataset.jid, at=dropped?dropAt:null;
+      row.classList.remove('dragging'); clear();
+      dragId=null; dragKey=null; dropAt=null; dropped=false; isDragging=false;
+      if(at) commitReorder(url,ids,moved,at);
+    });
+  }
+}
+
+async function commitReorder(url, ids, moved, at){
+  const next=ids.filter(id=>id!==moved);
+  const i=next.indexOf(at.id);
+  if(i<0) return;                                  // target vanished mid-drag
+  next.splice(at.after?i+1:i,0,moved);
+  // Dropping a row back where it already was is not a change; posting it would
+  // renumber every position for nothing and flash the whole page through a
+  // reload.
+  if(next.every((id,k)=>id===ids[k])) return;
+  try{ await api(url,{method:'POST',body:JSON.stringify({job_ids:next})}); }
+  catch(e){ alert(e.message); }
+  loadAll();
+}
+
 // What a queued print costs: the slicer's estimate for *its* plate, plus the
 // filament it needs loaded (#44). Ordering a queue well is a question about time
 // and spools, and the answer used to live one page away on Files.
@@ -392,15 +564,34 @@ function jobMeta(j){
   return est+' '+matHtml(j.materials);
 }
 
-// A queue's total print time. Jobs whose file was never sliced have no estimate,
-// so the total is a floor and says so with a '+' rather than under-reporting.
+// A queue's total print time, and how long that is in days (#52). Jobs whose file
+// was never sliced have no estimate, so the total is a floor and says so with a
+// '+' rather than under-reporting (#44).
+//
+// The days figure is what "26h 15m queued" doesn't answer: whether the queue is
+// done this shift or still running on Thursday. It rests on one assumption — how
+// many hours a day these machines actually print — which is a property of the
+// deployment, not of this page, so it comes from config
+// (QUEUE_PRINT_HOURS_PER_DAY) and the tooltip names the number it used. Below one
+// day it is left off: the hours and minutes already say it.
 function queueSummary(queue){
   if(!queue.length) return '';
   const known=queue.filter(j=>j.estimated_time_s);
   const label=`${queue.length} queued`;
-  if(!known.length) return label;
+  if(!known.length) return `<span title="No job in this queue has slice data, so there is nothing to estimate from">${label}</span>`;
   const total=known.reduce((a,j)=>a+j.estimated_time_s,0);
-  return `${label} · ${fmtDur(total)}${known.length<queue.length?'+':''}`;
+  const floor=known.length<queue.length;
+  const mins=Math.round(total/60);
+  const perDay=QUEUE_HOURS_PER_DAY>0?QUEUE_HOURS_PER_DAY:24;
+  const days=total/3600/perDay;
+  const daysTxt=days>=1?` · ≈${days<10?days.toFixed(1):Math.round(days)} days`:'';
+  const why=[`Slicer estimate for the plates in this queue: ${mins.toLocaleString()} minutes.`];
+  if(days>=1) why.push(`About ${days.toFixed(1)} days at ${perDay} h of printing a day.`);
+  else why.push(`Under one ${perDay}-hour printing day.`);
+  if(floor) why.push(`${queue.length-known.length} of ${queue.length} `
+    +`job${queue.length-known.length===1?' has':'s have'} no slice data, so the total is a floor.`);
+  return `<span title="${esc(why.join(' '))}">${label} · ${fmtDur(total)}${floor?'+':''}`
+    +` (${mins.toLocaleString()} min)${daysTxt}</span>`;
 }
 const fmtG=g=>g==null?'—':(g>=1000?(g/1000).toFixed(2)+' kg':g.toFixed(0)+' g');
 function fmtDur(s){
@@ -423,13 +614,17 @@ function renderBacklog(){
                   .sort((a,b)=>a.position-b.position);
   if(!items.length){ section.style.display='none'; bk.innerHTML=''; return; }
   section.style.display='';
-  document.getElementById('backlog-sum').textContent=queueSummary(items);
+  // innerHTML, not textContent: the summary carries its own tooltip (#52). Every
+  // value in it is a number this page worked out — no user or printer string
+  // reaches it — and the label text is escaped where it isn't.
+  document.getElementById('backlog-sum').innerHTML=queueSummary(items);
   bk.innerHTML='';
   const opts=printers.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   items.forEach((j,i)=>{
     const r=document.createElement('div'); r.className='qrow';
+    r.dataset.jid=j.id;
     r.innerHTML=`<span class="idx">${i+1}</span>
-      <span class="lbl">${j.part_name?esc(j.part_name)+' — ':''}${esc(j.file_name)} <span class="muted">×${esc(j.quantity)}, plate ${esc(j.plate)}</span><span class="qmeta">${jobMeta(j)}</span></span>
+      <span class="lbl">${j.part_name?esc(j.part_name)+' — ':''}${esc(j.file_name)}${insBtn(j)} <span class="muted">×${esc(j.quantity)}, plate ${esc(j.plate)}</span><span class="qmeta">${jobMeta(j)}</span></span>
       ${CAN_OPERATE ? `
       <select class="assign-sel" data-id="${esc(j.id)}" ${printers.length?'':'disabled'}>
         <option value="">Assign to…</option>${opts}
@@ -442,6 +637,12 @@ function renderBacklog(){
     act(`/api/jobs/${s.dataset.id}/assign`,'POST',{printer_id:+s.value});
   });
   bk.querySelectorAll('.del').forEach(b=>b.onclick=()=>act(`/api/jobs/${b.dataset.id}`,'DELETE'));
+  bindInspect(bk);
+  // The backlog has always been *stored* in an order and never had a way to say
+  // what it should be — no ▲▼ here, because "the pile" implied none mattered.
+  // Once it does (the next thing you mean to pull onto a machine), dragging is
+  // the whole control (#53).
+  enableReorder(bk, 'backlog', items.map(j=>j.id), '/api/jobs/backlog/reorder');
 }
 
 async function act(url,method,body){
@@ -495,8 +696,16 @@ document.getElementById('add-form').addEventListener('submit',async e=>{
     copies:+document.getElementById('in-copies').value,
     use_ams:document.getElementById('in-ams').checked};
   const err=document.getElementById('add-error'); err.style.display='none';
+  // The other way the queue gets the same print on it twice (#49): a second
+  // click while the first POST is still out. Nothing server-side can tell those
+  // apart — two deliberate adds of one file are legitimate — so the guard is
+  // the button, held until the first add has come back.
+  const submit=document.getElementById('add-submit');
+  if(submit.disabled) return;
+  submit.disabled=true; submit.textContent='Queueing…';
   try{ await api('/api/jobs',{method:'POST',body:JSON.stringify(body)}); dlg.close(); loadAll(); }
   catch(ex){ err.textContent=ex.message; err.style.display='block'; }
+  finally{ submit.disabled=false; submit.textContent='Queue it'; }
 });
 
 // --- Log a past print (#31) -----------------------------------------------
@@ -599,8 +808,17 @@ ppEl('past-form').addEventListener('submit',async e=>{
     note:ppEl('pp-note').value.trim()||null,
   };
   ppEl('pp-error').style.display='none';
+  // One row per click (#F10). /api/jobs/manual is a plain create with no
+  // idempotency — two clicks wrote two identical past prints and doubled that
+  // part's production, filament and machine hours on Stats with nothing to show
+  // for it. The dialog stays open and interactive during the round trip, so the
+  // button is the only thing that can stop it.
+  const ppSubmit=ppEl('pp-submit');
+  if(ppSubmit.disabled) return;
+  ppSubmit.disabled=true; ppSubmit.textContent='Logging…';
   try{ await api('/api/jobs/manual',{method:'POST',body:JSON.stringify(body)}); }
   catch(ex){ ppShowError(ex.message); return; }
+  finally{ ppSubmit.disabled=false; ppSubmit.textContent='Log it'; }
   pdlg.close();
   // A brand-new part won't be in the Files page's list until the next load.
   loadAll();
@@ -684,10 +902,18 @@ function edSync(){
   // A failed or cancelled print produced nothing however many objects were on
   // the plate. The server enforces that; this stops the box claiming otherwise.
   // It follows the *outcome box*, not the stored status, so switching a print
-  // to failed shows the zero it is about to be given.
+  // to failed shows the zero it is about to be given — but the count is
+  // *remembered*, not destroyed. Flipping to Failed and back to Success used to
+  // leave a hard 0 in the box, which then saved (#F21).
   const made=ppEl('ed-status').value==='success';
-  ppEl('ed-qty').disabled=!made;
-  if(!made) ppEl('ed-qty').value=0;
+  const qty=ppEl('ed-qty');
+  if(!made){
+    if(!qty.disabled) qty.dataset.made=qty.value;   // first flip away: keep it
+    qty.value=0;
+  }else if(qty.disabled){
+    qty.value=qty.dataset.made??qty.value;          // flipping back restores it
+  }
+  qty.disabled=!made;
   ppEl('ed-dur').textContent=durHint(edNum('ed-minutes'));
 }
 const edNum=id=>{ const v=ppEl(id).value.trim(); return v===''?null:parseFloat(v); };
@@ -708,8 +934,16 @@ ppEl('edit-form').addEventListener('submit',async e=>{
   if(isNew&&!name){ edShowError('Give the new part a name.'); return; }
   // The part half of the edit, and the only half a sibling gets: "the other N
   // the same way" means the same *part*, not this print's day or duration.
+  //
+  // `clear_part` is sent only when un-filing is an actual *change*. A print
+  // that already has no part opens with "— no part —" selected, so every save
+  // — even one that came to correct the filament — used to send clear_part,
+  // and the server pairs that with quantity 0. The quantity field is hidden in
+  // that state, so a count could be zeroed with nothing on screen showing it
+  // (#F22).
+  const wasUnfiled=!edJob.part_id;
   const filing=isNone
-    ? {clear_part:true}
+    ? (wasUnfiled ? {} : {clear_part:true})
     : {part_id:isNew?null:+v, part_name:isNew?name:null,
        quantity:Math.max(0,parseInt(ppEl('ed-qty').value,10)||0)};
   const mins=edNum('ed-minutes');
@@ -753,15 +987,139 @@ ppEl('edit-form').addEventListener('submit',async e=>{
   loadAll();
 });
 
+// --- Which AMS slot each filament comes from (#54) --------------------------
+// Matching by material and colour (jobs/service.py) is right whenever one tray
+// holds what the plate needs, and cannot decide the case where it matters most:
+// two spools of the same stuff, one nearly out. So the resolved tray is offered
+// as the default and every loaded tray beside it, read live off the printer — a
+// tray reloaded a minute ago has to be in the list or the choice is being made
+// against yesterday's spools.
+//
+// It applies to this start only and is never stored on the job: "take it from A3"
+// is about the machine as it stands, and a queued job holding it would still say
+// A3 after three reloads.
+const amsDlg=ppEl('ams-dialog');
+let amsJob=null, amsPlan=null;
+
+async function chooseSlots(id){
+  const j=jobs.find(x=>x.id===id); if(!j) return;
+  amsJob=j; amsPlan=null;
+  ppEl('ams-error').style.display='none';
+  ppEl('ams-what').textContent=`${j.file_name||j.remote_name} — plate ${j.plate}`
+    +`${j.printer_name?' on '+j.printer_name:''}.`;
+  ppEl('ams-rows').innerHTML='<p class="muted dlg-note">Reading the printer…</p>';
+  ppEl('ams-hint').textContent='';
+  ppEl('ams-start').disabled=true;
+  amsDlg.showModal();
+  try{ amsPlan=await api(`/api/jobs/${id}/ams`); }
+  catch(e){ amsShowError(e.message); ppEl('ams-rows').innerHTML=''; return; }
+  renderSlots();
+}
+
+const trayText=t=>`${t.label} · ${t.empty?'empty':(t.type||'unknown material')}`;
+const sameType=(a,b)=>String(a||'').trim().toUpperCase()===String(b||'').trim().toUpperCase();
+
+function amsNote(msg){
+  ppEl('ams-rows').innerHTML=`<p class="muted dlg-note">${esc(msg)}</p>`;
+}
+
+function renderSlots(){
+  const p=amsPlan;
+  ppEl('ams-start').disabled=false;
+  if(!p.use_ams){
+    // Nothing to pick: this job was queued to print off the external spool, and
+    // the server refuses slots for it rather than accepting and dropping them.
+    amsNote('This job is queued to print without the AMS, straight off the '
+      +'external spool, so there is no tray to choose. Re-queue it with “Use '
+      +'AMS” if it should pull from one.');
+    ppEl('ams-hint').textContent='';
+    return;
+  }
+  if(!p.online){
+    amsNote('The printer is not reporting AMS trays right now, so there is '
+      +'nothing to choose from. Starting will map the filaments in the order the '
+      +'slicer assumed.');
+    ppEl('ams-hint').textContent='';
+    return;
+  }
+  if(!p.filaments.length){
+    amsNote('This plate carries no filament information, so there is nothing to '
+      +'map — the print will go to the first tray.');
+    ppEl('ams-hint').textContent='';
+    return;
+  }
+  ppEl('ams-rows').innerHTML=p.filaments.map(f=>{
+    const auto=p.trays.find(t=>t.tray===f.tray);
+    const opts=[`<option value="">Auto — ${auto?esc(trayText(auto)):'no matching tray loaded'}</option>`]
+      .concat(p.trays.map(t=>
+        `<option value="${esc(t.tray)}"${t.empty?' disabled':''}>${esc(trayText(t))}</option>`));
+    return `<label class="ams-row">
+      <span class="ams-fil"><span class="swatch" style="background:${cssColor(f.color)}"></span>${
+        esc(f.label)}${f.used_g!=null?` <span class="muted">· ${(+f.used_g).toFixed(1)} g</span>`:''}</span>
+      <select class="ams-sel" data-tool="${esc(f.tool)}">${opts.join('')}</select>
+    </label>`;
+  }).join('');
+  ppEl('ams-rows').querySelectorAll('.ams-sel').forEach(s=>s.onchange=slotWarnings);
+  slotWarnings();
+}
+
+// A tray whose material differs from what the plate was sliced in is allowed —
+// picking it in a dialog that shows both materials *is* the confirmation, and a
+// tray whose RFID reads wrong is a real reason to override — but it is said out
+// loud before Start, and the server logs it (jobs.service.resolve_slots).
+function slotWarnings(){
+  const p=amsPlan, bad=[];
+  ppEl('ams-rows').querySelectorAll('.ams-sel').forEach(s=>{
+    if(!s.value) return;
+    const f=p.filaments.find(x=>x.tool===+s.dataset.tool);
+    const t=p.trays.find(x=>x.tray===+s.value);
+    if(f&&t&&f.type&&t.type&&!sameType(f.type,t.type))
+      bad.push(`${t.label} holds ${t.type}, but that filament was sliced as ${f.type}`);
+  });
+  ppEl('ams-hint').innerHTML=bad.length
+    ? `<span class="ams-mismatch">⚠ ${bad.map(esc).join('. ')}. Starting prints it `
+      +`in what is actually loaded.</span>`
+    : esc('Left on Auto, a filament goes to the tray whose material and colour '
+      +'match it. Name a tray when two hold the same thing and it matters which '
+      +'spool gets used down. This applies to this start only.');
+}
+
+function amsShowError(msg){
+  const e=ppEl('ams-error'); e.textContent=msg; e.style.display='block';
+}
+ppEl('ams-cancel').onclick=()=>amsDlg.close();
+
+ppEl('ams-form').addEventListener('submit',async e=>{
+  e.preventDefault();
+  if(!amsJob) return;
+  const slots={};
+  ppEl('ams-rows').querySelectorAll('.ams-sel').forEach(s=>{
+    if(s.value) slots[+s.dataset.tool]=+s.value;
+  });
+  const btn=ppEl('ams-start');
+  if(btn.disabled) return;
+  btn.disabled=true; btn.textContent='Starting…';
+  const id=amsJob.id;
+  // act() carries the body through its own "start anyway" retry, so a chosen slot
+  // survives forcing past a filament that still isn't loaded anywhere.
+  try{
+    await act(`/api/jobs/${id}/start`,'POST',
+              Object.keys(slots).length?{slots}:undefined);
+  } finally{ btn.disabled=false; btn.textContent='Start print'; }
+  amsDlg.close();
+});
+
 loadAll();
 // The refresh rebuilds every queue row, which shuts an open dropdown in the
-// middle of choosing from it — you pick a printer and the list vanishes. Hold
-// the tick off while a queue control has focus; anything the user does
-// elsewhere (or the move itself, which reloads on its own) releases it.
-const pickingAQueue=()=>{
+// middle of choosing from it — you pick a printer and the list vanishes — and
+// would yank a row out from under a drag (#53). Hold the tick off while a queue
+// control has focus or a drag is in flight; anything the user does elsewhere (or
+// the move itself, which reloads on its own) releases it.
+const busyWithAQueue=()=>{
+  if(isDragging) return true;
   const a=document.activeElement;
   return !!(a && a.tagName==='SELECT' && a.closest('#queues,#backlog'));
 };
-setInterval(()=>{ if(!pickingAQueue()) loadAll(); },2500);
+setInterval(()=>{ if(!busyWithAQueue()) loadAll(); },2500);
 </script>
 {% endblock %}

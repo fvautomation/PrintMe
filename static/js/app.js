@@ -62,6 +62,10 @@ window.addEventListener("unhandledrejection", (e) => {
   reportClientError(msg, { stack: reason && reason.stack });
 });
 
+// Latched so a page polling several endpoints doesn't fire one navigation per
+// in-flight call the moment a session lapses.
+let redirectingToLogin = false;
+
 async function api(path, opts = {}) {
   let res;
   try {
@@ -79,6 +83,18 @@ async function api(path, opts = {}) {
     throw netErr;
   }
   if (!res.ok) {
+    // An expired or revoked session. AuthMiddleware redirects *page* loads to
+    // /login but answers /api/* with 401 JSON, and nothing on any page acted on
+    // that — so a session that lapsed with a tab open left the fleet grid
+    // polling stale data forever, a role change showing "Not authenticated" and
+    // silently reverting, and the log page looping on an error. It read as the
+    // app being broken rather than as being logged out. Navigate, once.
+    // Plain /login, no `next=`: an unvalidated return path is an open redirect,
+    // and the login handler already lands each role on a page it can load.
+    if (res.status === 401 && !redirectingToLogin) {
+      redirectingToLogin = true;
+      location.href = "/login";
+    }
     let fallback = `${res.status} ${res.statusText}`;
     let detail = null;
     try { const body = await res.json(); if (body && body.detail !== undefined) detail = body.detail; } catch {}
@@ -102,3 +118,26 @@ async function api(path, opts = {}) {
   return res.status === 204 ? null : res.json();
 }
 window.api = api;
+
+// A destructive call the server refuses once, to say what else it would take
+// with it. The 409 carries {message, confirmable: true}; if the user agrees it
+// goes again with ?confirm=true. Returns true when the operation happened,
+// false when the user backed out; anything else still throws.
+//
+// This exists because several deletes used to reach silently into work the
+// confirmation never mentioned — a part delete blanking pending requests and
+// un-crediting queued prints, a file delete emptying part of the queue. The
+// server is what knows the count, so the server is what asks.
+async function apiConfirm(path, opts = {}, param = "confirm") {
+  try {
+    await api(path, opts);
+    return true;
+  } catch (e) {
+    const d = e.detail;
+    if (!(d && typeof d === "object" && d.confirmable)) throw e;
+    if (!confirm(`${d.message}\n\nGo ahead anyway?`)) return false;
+    await api(`${path}${path.includes("?") ? "&" : "?"}${param}=true`, opts);
+    return true;
+  }
+}
+window.apiConfirm = apiConfirm;

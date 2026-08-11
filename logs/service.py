@@ -116,19 +116,36 @@ def prune(db: Session) -> int:
         removed += int(db.query(LogEntry).filter(LogEntry.last_seen < cutoff)
                        .delete(synchronize_session=False))
 
-    cap = settings.log_max_rows
-    if cap > 0:
-        excess = total_rows(db) - cap
+    def _evict(excess: int, only_client: bool) -> int:
+        """Drop `excess` oldest rows, optionally only browser-sourced ones."""
+        gone = 0
         while excess > 0:
+            q = db.query(LogEntry.id)
+            if only_client:
+                q = q.filter(LogEntry.source == SOURCE_CLIENT)
             ids = [row[0] for row in
-                   db.query(LogEntry.id)
-                   .order_by(LogEntry.last_seen.asc(), LogEntry.id.asc())
+                   q.order_by(LogEntry.last_seen.asc(), LogEntry.id.asc())
                    .limit(min(excess, _DELETE_CHUNK)).all()]
             if not ids:
                 break
-            removed += int(db.query(LogEntry).filter(LogEntry.id.in_(ids))
-                           .delete(synchronize_session=False))
+            gone += int(db.query(LogEntry).filter(LogEntry.id.in_(ids))
+                        .delete(synchronize_session=False))
             excess -= len(ids)
+        return gone
+
+    # Browser reports get their own ceiling, enforced first (#F18). Any
+    # signed-in user can post them and every distinct message is a new row, so
+    # without this a flood of client noise evicts the server-side errors this
+    # table exists to surface — oldest-first eviction can't tell the difference.
+    client_cap = settings.log_max_client_rows
+    if client_cap > 0:
+        client_rows = int(db.query(func.count(LogEntry.id))
+                          .filter(LogEntry.source == SOURCE_CLIENT).scalar() or 0)
+        removed += _evict(client_rows - client_cap, only_client=True)
+
+    cap = settings.log_max_rows
+    if cap > 0:
+        removed += _evict(total_rows(db) - cap, only_client=False)
     return removed
 
 

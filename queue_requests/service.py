@@ -16,7 +16,8 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, selectinload
 
 from core.config import settings
@@ -51,6 +52,15 @@ MAX_REQUEST_QUANTITY = 10_000
 
 class RequestError(Exception):
     """Expected request-operation failure (mapped to HTTP 4xx)."""
+
+
+def _is_lock_error(exc: OperationalError) -> bool:
+    """True for SQLite's "database is locked" / "busy" family, nothing else.
+
+    A disk or schema failure is not a lost race and must not be reported as
+    one — it has to keep bubbling up as a 500 with a traceback behind it.
+    """
+    return "locked" in str(exc.orig).lower() or "busy" in str(exc.orig).lower()
 
 
 def get(db: Session, request_id: int) -> PartRequest | None:
@@ -122,6 +132,46 @@ def plate_runs(quantity: int, per_print: int, rounding: str = "up") -> int:
     return max(1, -(-quantity // per))
 
 
+def _claim(db: Session, req: PartRequest, status: str, decider_id: int) -> None:
+    """Take `req` out of `pending` and into `status`, or refuse (#49).
+
+    A compare-and-set, not a read-then-write. `if req.status != PENDING` only
+    holds when nothing else is deciding the same request at the same time, and
+    that is exactly what a double-clicked Approve button does: two POSTs, two
+    threads, two sessions, both of which read `pending` before either wrote —
+    so both queued their jobs and the queue came out with every print on it
+    twice. Nothing downstream could tell, because the second approval looks
+    identical to the first.
+
+    The UPDATE is the lock: SQLite takes the write lock when it runs, so the
+    second one waits and then matches no rows. Left uncommitted on purpose —
+    the caller's commit lands the claim and whatever the decision did in one
+    transaction, and a rollback undoes both.
+    """
+    stmt = (update(PartRequest)
+            .where(PartRequest.id == req.id, PartRequest.status == PENDING)
+            .values(status=status, decided_by_id=decider_id,
+                    decided_at=datetime.now()))
+    try:
+        matched = db.execute(stmt).rowcount
+    except OperationalError as exc:
+        # WAL: this session already has a read snapshot, and the other decision
+        # committed inside it, so the write is refused outright rather than
+        # waiting (SQLITE_BUSY_SNAPSHOT). Same outcome as losing the race.
+        if not _is_lock_error(exc):
+            raise
+        matched = 0
+    if matched != 1:
+        # Someone else got there first. Roll back to drop our claim attempt and
+        # to re-read the status they wrote, so the message names it.
+        db.rollback()
+        if req.status == PENDING:
+            raise RequestError(
+                "That request is being decided right now — reload the page "
+                "and check before deciding it again")
+        raise RequestError(f"Request already {req.status}")
+
+
 def approve(db: Session, req: PartRequest, decider_id: int,
             data: ApproveRequest) -> PartRequest:
     """Queue the print(s) that fill `req`.
@@ -147,17 +197,20 @@ def approve(db: Session, req: PartRequest, decider_id: int,
         # spelled out in the decision note instead of silently vanishing.
         copies = min(plate_runs(req.quantity, per_print, data.rounding),
                      jobs_service.MAX_COPIES)
+    # Claim the request *before* queueing anything, so a second approval of the
+    # same request cannot also queue (#49). create_jobs() commits, which lands
+    # the claim and the jobs together — the request is never approved with
+    # nothing queued, and never queued without being approved.
+    _claim(db, req, APPROVED, decider_id)
     try:
         jobs = jobs_service.create_jobs(db, JobCreate(
             printer_id=data.printer_id, file_id=data.file_id, copies=copies,
-        ))
+        ), request_id=req.id)
     except jobs_service.JobError as exc:
+        db.rollback()          # drops the claim: this approval didn't happen
         raise RequestError(str(exc))
 
     where = "general queue" if data.printer_id is None else f"printer {data.printer_id}"
-    req.status = APPROVED
-    req.decided_by_id = decider_id
-    req.decided_at = datetime.now()
     note = (data.note or "").strip()
     # Say what the runs actually produce whenever it isn't the number asked for,
     # so "approved" never quietly means "approved, 400 short".
@@ -187,14 +240,28 @@ def reject(db: Session, req: PartRequest, decider_id: int,
            note: str | None) -> PartRequest:
     if req.status != PENDING:
         raise RequestError(f"Request already {req.status}")
-    req.status = REJECTED
-    req.decided_by_id = decider_id
-    req.decided_at = datetime.now()
+    # Same compare-and-set as approve: two rejections queue nothing, but the
+    # one state machine shouldn't have two rules about who may move it.
+    _claim(db, req, REJECTED, decider_id)
     req.decision_note = (note or "").strip() or None
     db.commit()
     db.refresh(req)
     logger.info("request %s: rejected by user %s", req.id, decider_id)
     return req
+
+
+def queued_for_request(db: Session, req: PartRequest) -> int:
+    """How many prints approved for `req` are still sitting in a queue (#F29).
+
+    Deleting the request doesn't touch them — the work was approved and the
+    print still counts — but it does destroy the only record of why they are
+    there, so the caller has to be able to say so first.
+    """
+    from jobs.models import QUEUED, Job
+
+    return db.scalar(
+        select(func.count()).select_from(Job)
+        .where(Job.request_id == req.id, Job.status == QUEUED)) or 0
 
 
 def delete_request(db: Session, req: PartRequest) -> None:
@@ -204,6 +271,10 @@ def delete_request(db: Session, req: PartRequest) -> None:
     Disk first: a file left behind after a successful delete is invisible
     litter, while a deleted file whose row survived would render as a broken
     download forever.
+
+    Jobs approved for it stay, with `request_id` nulled by the FK: the prints
+    were agreed to and their production is real. What goes is the decision note
+    explaining them, which is why the caller warns first (#F29).
     """
     for att in list(req.attachments):
         _unlink(att)

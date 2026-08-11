@@ -59,7 +59,20 @@ services:
       LOG_CAPTURE_LEVEL: ${LOG_CAPTURE_LEVEL:-WARNING}
       LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-14}
       LOG_MAX_ROWS: ${LOG_MAX_ROWS:-5000}
+      LOG_MAX_CLIENT_ROWS: ${LOG_MAX_CLIENT_ROWS:-1000}
       LOG_CLIENT_REPORTS: ${LOG_CLIENT_REPORTS:-true}
+      # `.env` is excluded from the image (.dockerignore), so anything not
+      # substituted here simply never reaches the app — setting it in .env and
+      # wondering why nothing changed is exactly what happened to these (#F19).
+      LOG_CLIENT_RATE_PER_MIN: ${LOG_CLIENT_RATE_PER_MIN:-60}
+      LOG_DEDUPE_WINDOW_S: ${LOG_DEDUPE_WINDOW_S:-60}
+      LOG_FILE_MAX_MB: ${LOG_FILE_MAX_MB:-5}
+      LOG_FILE_BACKUPS: ${LOG_FILE_BACKUPS:-3}
+      # `-` not `:-`, because empty is a meaningful value here ("full rate and
+      # resolution", core/config.py) and must not fall back to the default.
+      # The default below has to stay in step with core/config.py's.
+      GO2RTC_MJPEG_ARGS: ${GO2RTC_MJPEG_ARGS--r 6 -q:v 7 -vf scale=-2:720}
+      PRINTER_OFFLINE_GRACE: ${PRINTER_OFFLINE_GRACE:-15}
       CAMERA_ENABLED: ${CAMERA_ENABLED:-true}
       # Bambu LAN ports. Standard for every current model, but a printer on a
       # non-default port is otherwise unreachable with no way to say so.

@@ -52,6 +52,8 @@ class JobRead(BaseModel):
     printer_id: int | None
     file_id: int | None          # NULL after the source file is deleted (#17)
     part_id: int | None
+    # The request this print was approved to fill, if any (#F29).
+    request_id: int | None = None
     plate: int
     quantity: int
     use_ams: bool
@@ -97,8 +99,25 @@ class JobRead(BaseModel):
 
 
 class ReorderRequest(BaseModel):
-    # Ordered list of job ids representing the new queue order for one printer.
+    # Ordered list of job ids representing the new order of one queue — a
+    # printer's, or the general one (#53). Ids not in that queue are ignored.
     job_ids: list[int]
+
+
+class StartRequest(BaseModel):
+    """Which AMS tray each filament comes from, for this start only (#54).
+
+    Keyed by tool index — the sliced filament `id` minus 1, the same index
+    `ams_mapping` is built on — with the global tray (unit x 4 + slot) as the
+    value. Anything omitted is resolved by matching material and colour against
+    the printer's live AMS state, exactly as before, so an empty body is the
+    old behaviour.
+
+    Not persisted on the job. "Take this one from A3" is a judgement about the
+    spools in the machine right now, and a queued job carrying it would still be
+    pointing at A3 after the next three reloads.
+    """
+    slots: dict[int, int] | None = None
 
 
 class AssignRequest(BaseModel):

@@ -181,6 +181,88 @@ def test_cannot_approve_twice(db, part, pf):
         service.approve(db, r, 1, ApproveRequest(file_id=pf.id))
 
 
+def test_a_failed_queue_leaves_the_request_pending(db, part, pf):
+    """The approval is claimed before the jobs are made, so it has to be given
+    back when they can't be: an `approved` request with nothing in the queue is
+    worse than a refused one."""
+    r = service.create_request(db, None, RequestCreate(part_id=part.id))
+    with pytest.raises(RequestError, match="Printer not found"):
+        service.approve(db, r, 1, ApproveRequest(file_id=pf.id, printer_id=999))
+    assert r.status == PENDING
+    assert r.decided_at is None
+    assert jobs_service.backlog(db) == []
+
+
+# --- two decisions at once (#49) -------------------------------------------- #
+# Reported as "the queue has duplicate items". A double-clicked Approve sends
+# two POSTs, FastAPI runs sync routes in a threadpool, and each gets its own
+# session — so both read `pending` before either wrote, both queued a full set
+# of plate runs, and the second approval was indistinguishable from the first.
+# `if req.status != PENDING` cannot see that; the compare-and-set UPDATE can.
+
+def test_a_second_overlapping_approval_queues_nothing(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'race.db'}",
+                           connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, future=True)
+    with Session() as s:
+        p = Part(name="Tray clip")
+        s.add(p)
+        s.commit()
+        f = PrintFile(original_filename="clip.gcode.3mf", stored_name="u1",
+                      sha256="a" * 64, size_bytes=1, verified=True,
+                      part_id=p.id, selected_plate=1, quantity_per_print=1)
+        s.add(f)
+        s.commit()
+        r = service.create_request(s, None,
+                                   RequestCreate(part_id=p.id, quantity=2))
+        request_id, file_id = r.id, f.id
+
+    # Both sessions load the request while it is still pending — the state the
+    # two in-flight POSTs are in when neither has committed yet.
+    with Session() as first, Session() as second:
+        r1 = first.get(queue_requests.models.PartRequest, request_id)
+        r2 = second.get(queue_requests.models.PartRequest, request_id)
+        service.approve(first, r1, 1, ApproveRequest(file_id=file_id, copies=2))
+        with pytest.raises(RequestError, match="already"):
+            service.approve(second, r2, 1,
+                            ApproveRequest(file_id=file_id, copies=2))
+
+    with Session() as s:
+        assert len(jobs_service.backlog(s)) == 2      # not 4
+
+
+def test_approve_and_reject_cannot_both_land(tmp_path):
+    """The other order of the same race: whoever moves it first wins, and the
+    loser changes nothing — a rejected request must not also be in the queue."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'race2.db'}",
+                           connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, future=True)
+    with Session() as s:
+        p = Part(name="Tray clip")
+        s.add(p)
+        s.commit()
+        f = PrintFile(original_filename="clip.gcode.3mf", stored_name="u1",
+                      sha256="a" * 64, size_bytes=1, verified=True,
+                      part_id=p.id, quantity_per_print=1)
+        s.add(f)
+        s.commit()
+        r = service.create_request(s, None, RequestCreate(part_id=p.id))
+        request_id, file_id = r.id, f.id
+
+    with Session() as first, Session() as second:
+        r1 = first.get(queue_requests.models.PartRequest, request_id)
+        r2 = second.get(queue_requests.models.PartRequest, request_id)
+        service.reject(first, r1, 1, "not now")
+        with pytest.raises(RequestError, match="already"):
+            service.approve(second, r2, 1, ApproveRequest(file_id=file_id))
+
+    with Session() as s:
+        assert s.get(queue_requests.models.PartRequest, request_id).status == REJECTED
+        assert jobs_service.backlog(s) == []
+
+
 def test_approve_unverified_file_rejected(db, part):
     bad = PrintFile(original_filename="bad.3mf", stored_name="u9",
                     sha256="c" * 64, size_bytes=1, verified=False)

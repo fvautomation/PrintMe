@@ -25,6 +25,10 @@ class FolderError(Exception):
     """Raised for a folder move/rename the tree can't accept."""
 
 
+class PartError(Exception):
+    """Raised for a part name the library can't accept (blank, or taken)."""
+
+
 def list_folders(db: Session) -> list[PartFolder]:
     return list(db.scalars(select(PartFolder).order_by(PartFolder.name)))
 
@@ -45,6 +49,23 @@ def _sibling_name_taken(db: Session, name: str, parent_id: int | None,
     if exclude_id is not None:
         q = q.where(PartFolder.id != exclude_id)
     return db.scalar(q) is not None
+
+
+def _free_sibling_name(db: Session, name: str, parent_id: int | None,
+                       exclude_id: int | None = None) -> str:
+    """`name`, or the first "name (2)", "name (3)"... free in that parent.
+
+    Only used where a collision must not stop the operation — promoting the
+    children of a folder being deleted. Everywhere a user picks a name we refuse
+    instead, so they get to choose.
+    """
+    if not _sibling_name_taken(db, name, parent_id, exclude_id):
+        return name
+    for n in range(2, 1000):
+        candidate = f"{name} ({n})"
+        if not _sibling_name_taken(db, candidate, parent_id, exclude_id):
+            return candidate
+    return f"{name} ({uuid.uuid4().hex[:8]})"
 
 
 def create_folder(db: Session, data: FolderCreate) -> PartFolder:
@@ -107,10 +128,19 @@ def delete_folder(db: Session, folder: PartFolder) -> None:
     Parts in it become unfiled; sub-folders move up to the deleted folder's own
     parent rather than to the root, so deleting one level of a deep tree doesn't
     flatten the rest of it.
+
+    A child promoted this way can collide with a name already in use up there —
+    delete "A" while both "/Jigs" and "/A/Jigs" exist and the tree ends up with
+    two indistinguishable "Jigs" rows (#F14), which is the exact state
+    `_sibling_name_taken` refuses on every rename and move. Dragging a part into
+    one then becomes a coin flip, and neither can be renamed to any name the
+    other holds. So the promoted child is renamed to a free name instead: the
+    delete still succeeds, and the result is a tree someone can navigate.
     """
     parent_id = folder.parent_id
     for child in list(db.scalars(
             select(PartFolder).where(PartFolder.parent_id == folder.id))):
+        child.name = _free_sibling_name(db, child.name, parent_id, child.id)
         child.parent_id = parent_id
     for part in list(db.scalars(select(Part).where(Part.folder_id == folder.id))):
         part.folder_id = None
@@ -134,12 +164,35 @@ def get_part_by_name(db: Session, name: str) -> Part | None:
     """Case-insensitive lookup. `Part.name` is UNIQUE, but SQLite compares it
     case-sensitively, so "Tray clip" and "tray clip" would both be insertable —
     two parts for one physical object, with the produced totals split across them.
-    Every name lookup goes through here to keep that from happening."""
-    return db.scalar(select(Part).where(func.lower(Part.name) == name.strip().lower()))
+    Every name lookup goes through here to keep that from happening.
+
+    Normalised through `clean_part_name`, the same function that decides how a
+    name is *stored*, so the lookup key and the stored value can't disagree —
+    which is what let "Tray clip " through as a second part (#F13)."""
+    return db.scalar(
+        select(Part).where(func.lower(Part.name) == clean_part_name(name).lower()))
+
+
+def clean_part_name(name: str | None) -> str:
+    """The stored form of a part name (#F13).
+
+    `get_part_by_name` strips before comparing, but the name was stored raw — so
+    "Tray clip " (a paste from a spreadsheet) never matched "Tray clip", and the
+    next upload created a second part for the same physical object with the
+    produced totals split across the two. Whitespace is normalised on the way in
+    so the stored value and the lookup key are the same string.
+    """
+    return " ".join((name or "").split())
 
 
 def create_part(db: Session, data: PartCreate) -> Part:
-    part = Part(name=data.name, number=data.number, description=data.description,
+    name = clean_part_name(data.name)
+    if not name:
+        raise PartError("Give the part a name")
+    existing = get_part_by_name(db, name)
+    if existing:
+        raise PartError(f'A part named "{existing.name}" already exists')
+    part = Part(name=name, number=data.number, description=data.description,
                 folder_id=data.folder_id)
     db.add(part)
     db.commit()
@@ -148,14 +201,82 @@ def create_part(db: Session, data: PartCreate) -> Part:
 
 
 def update_part(db: Session, part: Part, data: PartUpdate) -> Part:
-    for field, value in data.model_dump(exclude_unset=True).items():
+    payload = data.model_dump(exclude_unset=True)
+    if "name" in payload:
+        name = clean_part_name(payload["name"])
+        if not name:
+            raise PartError("Give the part a name")
+        clash = get_part_by_name(db, name)
+        if clash and clash.id != part.id:
+            raise PartError(f'A part named "{clash.name}" already exists')
+        payload["name"] = name
+    for field, value in payload.items():
         setattr(part, field, value)
     db.commit()
     db.refresh(part)
     return part
 
 
+def plate_error(pf: PrintFile, plate: int) -> str | None:
+    """Why `plate` can't be printed from `pf`, or None if it can (#F16).
+
+    Only refuses when the file's plate list is actually known: an empty list
+    means nothing was parsed, not that the file has no plates, and refusing
+    there would make an older or unparsed file unqueueable.
+
+    A plate that isn't there used to fail nowhere until the printer refused it —
+    the estimate quietly fell back to the file totals, AMS preflight found no
+    filaments to map, and the queue row read as an ordinary job right up until
+    someone was standing at the machine.
+    """
+    known = pf.plate_indexes
+    if not known or plate in known:
+        return None
+    names = [str(i) for i in known]
+    which = (f"plate {names[0]}" if len(names) == 1
+             else f"plates {', '.join(names[:-1])} and {names[-1]}")
+    return f"That file has no plate {plate} — it exports {which}"
+
+
+def part_delete_impact(db: Session, part: Part) -> dict:
+    """What deleting `part` would change elsewhere (#F05/#F06).
+
+    Both foreign keys pointing at a part are ON DELETE SET NULL, so the delete
+    always succeeds and quietly reaches into two places the confirmation never
+    mentioned: pending requests that named this part, and prints still queued
+    for it, which then run and credit nothing.
+    """
+    from jobs.models import QUEUED, Job
+    from queue_requests.models import PENDING, PartRequest
+
+    return {
+        "pending_requests": db.scalar(
+            select(func.count()).select_from(PartRequest)
+            .where(PartRequest.part_id == part.id,
+                   PartRequest.status == PENDING)) or 0,
+        "queued_jobs": db.scalar(
+            select(func.count()).select_from(Job)
+            .where(Job.part_id == part.id, Job.status == QUEUED)) or 0,
+        "files": len(part.files),
+    }
+
+
 def delete_part(db: Session, part: Part) -> None:
+    """Delete a part, keeping what named it readable.
+
+    A request that picked this part from the dropdown carries no free text — the
+    form sends none when a part is chosen — so the FK nulling `part_id` left the
+    staff inbox showing "part ×40", a pending request naming nothing, and the
+    approve dialog with no part to group its file list by (#F05). The name is
+    copied onto the request first, so the row still says what was asked for.
+    """
+    from queue_requests.models import PartRequest
+
+    for req in db.scalars(
+            select(PartRequest).where(PartRequest.part_id == part.id)):
+        if not (req.part_text or "").strip():
+            req.part_text = part.name
+    db.flush()
     db.delete(part)
     db.commit()
 
@@ -435,6 +556,21 @@ def update_file(db: Session, pf: PrintFile, data: FileUpdate) -> PrintFile:
 
 class FileInUseError(Exception):
     """Raised when a file can't be deleted because a print is using it now."""
+
+
+def queued_jobs_for_file(db: Session, pf: PrintFile) -> int:
+    """Prints still queued from `pf`, which deleting it would destroy (#F07).
+
+    The delete removes them as "pending intent", which is right — the file they
+    would print is going away — but the queue simply got shorter with nothing
+    said, and an approved request's decision note went on claiming the work was
+    queued. The count exists so the confirmation can name what it is about to
+    throw away.
+    """
+    from jobs.models import QUEUED, Job
+
+    return db.scalar(select(func.count()).select_from(Job)
+                     .where(Job.file_id == pf.id, Job.status == QUEUED)) or 0
 
 
 def delete_file(db: Session, pf: PrintFile) -> None:

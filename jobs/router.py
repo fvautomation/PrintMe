@@ -5,6 +5,7 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 
 from auth.permissions import require_operator, require_viewer
+from core.config import settings
 from core.database import get_db
 from core.templates import templates
 from files.models import Part, PrintFile
@@ -18,6 +19,7 @@ from jobs.schemas import (
     ManualPrintCreate,
     PartGuessRead,
     ReorderRequest,
+    StartRequest,
 )
 from jobs.service import AmsMappingError, JobError
 from printers.manager import manager
@@ -66,15 +68,32 @@ def _enrich(db: Session, job: Job, status=_UNSET) -> JobRead:
 @router.get("/jobs", response_class=HTMLResponse, include_in_schema=False,
             dependencies=[Depends(require_viewer)])
 def jobs_page(request: Request):
-    return templates.TemplateResponse(request, "jobs.html", {})
+    # The days-of-printing figure a queue's total is turned into (#52) rests on
+    # one assumption, and it is a deployment's, not the page's — so it comes from
+    # config rather than being a number in the JavaScript, and the page says what
+    # it used.
+    return templates.TemplateResponse(request, "jobs.html", {
+        "queue_hours_per_day": settings.queue_print_hours_per_day,
+    })
 
 
 # --- API ---
 @router.get("/api/jobs", response_model=list[JobRead],
             dependencies=[Depends(require_viewer)])
 def api_list(printer_id: int | None = None, status: str | None = None,
+             view: str | None = None, limit: int = 200,
              db: Session = Depends(get_db)):
-    jobs = service.list_jobs(db, printer_id, status)
+    """Jobs, newest first.
+
+    `view=open` returns every unfinished job with no limit — the queues are a
+    work list and must be shown whole. `view=history` returns terminal rows
+    only, capped by `limit`. Without `view` it is the old mixed list, which is
+    what silently truncated the queue behind a big bulk add (#F09).
+    """
+    jobs = service.list_jobs(
+        db, printer_id, status,
+        limit=None if view == "open" else max(1, min(limit, 1000)),
+        open_only=view == "open", history_only=view == "history")
     status_cache: dict[int | None, object] = {}
 
     def _status_for(pid: int | None):
@@ -196,14 +215,44 @@ def _ams_conflict(exc: AmsMappingError) -> HTTPException:
     })
 
 
+@router.get("/api/jobs/{job_id}/ams", dependencies=[Depends(require_operator)])
+def api_ams_plan(job_id: int, db: Session = Depends(get_db)):
+    """Where this job's filaments would come from, and what else is loaded (#54).
+
+    Drives the slot chooser: each of the plate's filaments with the tray
+    auto-matching resolved for it, plus every tray the printer is reporting so
+    another one can be named. Read live — a tray reloaded thirty seconds ago has
+    to show up, or the choice is being made against yesterday's spools.
+    """
+    job = service.get(db, job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    pf = db.get(PrintFile, job.file_id) if job.file_id else None
+    status = manager.status(job.printer_id) if job.printer_id is not None else None
+    plan = service.ams_plan(pf, job.plate, status)
+    return {
+        "job_id": job.id,
+        "plate": job.plate,
+        # False = this job prints off the external spool; there is nothing to
+        # pick, and `start` refuses slots for it.
+        "use_ams": job.use_ams,
+        "online": bool(status and status.online),
+        "filaments": [f._asdict() for f in plan.filaments],
+        "trays": [t._asdict() for t in plan.trays],
+    }
+
+
 @router.post("/api/jobs/{job_id}/start", response_model=JobRead,
              dependencies=[Depends(require_operator)])
-def api_start(job_id: int, force: bool = False, db: Session = Depends(get_db)):
+def api_start(job_id: int, force: bool = False, req: StartRequest | None = None,
+              db: Session = Depends(get_db)):
+    """Start a queued job. An optional body pins filaments to AMS trays (#54)."""
     job = service.get(db, job_id)
     if not job:
         raise HTTPException(404, "Job not found")
     try:
-        job = service.start_job(db, job, force=force)
+        job = service.start_job(db, job, force=force,
+                                slots=req.slots if req else None)
     except AmsMappingError as exc:
         raise _ams_conflict(exc)
     except JobError as exc:
@@ -253,4 +302,18 @@ def api_delete(job_id: int, db: Session = Depends(get_db)):
              dependencies=[Depends(require_operator)])
 def api_reorder(printer_id: int, req: ReorderRequest, db: Session = Depends(get_db)):
     service.reorder(db, printer_id, req.job_ids)
+    return {"ok": True}
+
+
+@router.post("/api/jobs/backlog/reorder", dependencies=[Depends(require_operator)])
+def api_reorder_backlog(req: ReorderRequest, db: Session = Depends(get_db)):
+    """Order the general queue (#53).
+
+    Its own route rather than `printer_id=null` on the one above, because that
+    path spells the printer into the URL. The backlog has always been *stored*
+    in an order — `backlog()` sorts on `position`, `_next_position` numbers into
+    it — there was simply no way to say what that order should be until dragging
+    arrived, so the pile came out oldest-first whatever anyone wanted next.
+    """
+    service.reorder(db, None, req.job_ids)
     return {"ok": True}

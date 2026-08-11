@@ -153,7 +153,8 @@ def api_reject(request_id: int, data: RejectRequest, request: Request,
 
 @router.delete("/api/requests/{request_id}", status_code=204,
                dependencies=[Depends(require_requester)])
-def api_delete(request_id: int, request: Request, db: Session = Depends(get_db)):
+def api_delete(request_id: int, request: Request, confirm_queued: bool = False,
+               db: Session = Depends(get_db)):
     req = service.get(db, request_id)
     if not req:
         raise HTTPException(404, "Request not found")
@@ -162,6 +163,19 @@ def api_delete(request_id: int, request: Request, db: Session = Depends(get_db))
     if not _is_staff(role):
         if req.requester_id != user_id or req.status != PENDING:
             raise HTTPException(403, "You can only withdraw your own pending request")
+    # Deleting an approved request leaves its prints in the queue but destroys
+    # the note saying why they are there, and nothing on the queue would show
+    # the loss (#F29). Say so once and let the caller mean it.
+    queued = service.queued_for_request(db, req)
+    if queued and not confirm_queued:
+        raise HTTPException(409, {
+            "message": f"{queued} print{'s' if queued != 1 else ''} approved for "
+                       "this request are still queued. Deleting it leaves them "
+                       "on the queue with nothing recording what they are for.",
+            "code": "request_has_queued_jobs",
+            "queued": queued,
+            "confirmable": True,
+        })
     service.delete_request(db, req)
 
 

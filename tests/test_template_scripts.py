@@ -22,7 +22,9 @@ import pytest
 
 esprima = pytest.importorskip("esprima")
 
-TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
+ROOT = Path(__file__).resolve().parent.parent
+TEMPLATES = ROOT / "templates"
+STATIC_JS = ROOT / "static" / "js"
 SCRIPT_BLOCK = re.compile(r"\{% block scripts %\}(.*?)\{% endblock %\}", re.S)
 
 
@@ -77,3 +79,23 @@ def test_page_declares_nothing_that_shadows_a_shared_global(page: Path):
     assert not (declared & shared), (
         f"{page.name} redeclares {sorted(declared & shared)} at top level; "
         "these are globals from static/js/app.js")
+
+
+@pytest.mark.parametrize("script", sorted(STATIC_JS.glob("*.js")),
+                         ids=lambda p: p.name)
+def test_static_script_parses(script: Path):
+    """The same guard for the shared scripts, which have the same failure mode.
+
+    It matters more since the file inspector moved out of `files.html` into
+    `static/js/inspector.js` so the queue could open it too (#50): a stray bracket
+    in there now breaks two pages instead of one, and neither the HTML nor any
+    API test would notice. `app.js` is included here for the same reason — it
+    holds `api()` and `esc()`, so a syntax error in it breaks every page at once.
+    """
+    src = script.read_text(encoding="utf-8")
+    src = src.replace("??", "||").replace("?.", ".")
+    src = re.sub(r"catch\s*\{", "catch(_e){", src)
+    try:
+        esprima.parseScript(src, options={"tolerant": False})
+    except Exception as exc:                                    # noqa: BLE001
+        pytest.fail(f"{script.name}: {exc}")

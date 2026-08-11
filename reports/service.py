@@ -28,6 +28,8 @@ from sqlalchemy.orm import Session, selectinload
 
 from files.models import Part, PrintFile
 from jobs.models import FAILED, SUCCESS, Job, effective_filament_g
+# The one machine-time rule, shared rather than reimplemented (#F24).
+from stats.service import _job_seconds
 
 DAY, WEEK, MONTH = "day", "week", "month"
 BUCKETS = (DAY, WEEK, MONTH)
@@ -167,8 +169,13 @@ def production_report(
         row["prints"][slot] += 1
         row["parts"][slot] += j.quantity
         row["filament_g"][slot] += effective_filament_g(j, files.get(j.file_id))
-        if j.started_at and j.ended_at:
-            row["hours"][slot] += max(0.0, (j.ended_at - j.started_at).total_seconds()) / 3600
+        # Through stats' own rule, not a local wall-clock calculation (#F24).
+        # This counted hours only when both timestamps were present, while stats
+        # fell back to the file's slice estimate — so a row with an ended_at but
+        # no start (an adopted print, or one repaired by hand) showed 2.0 h on
+        # Stats and 1.0 h on Reports for the same window. This module opens by
+        # promising it can never drift from stats/service.py.
+        row["hours"][slot] += _job_seconds(j, files.get(j.file_id)) / 3600
 
     # Files come along for Part.materials (one query, not one per part).
     parts_by_id = {p.id: p for p in

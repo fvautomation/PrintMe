@@ -91,15 +91,20 @@ def _duration_s(job: Job) -> int:
 def _job_seconds(job: Job, pf: PrintFile | None) -> int:
     """Machine seconds to credit one successful print.
 
-    The wall clock if we have it, otherwise the file's slice estimate — a print
-    can lack a start/end pair (an early row, or a hand-logged print entered with
-    no duration). Applied per job rather than per printer so the per-printer
-    table, the tiles and the printer x part matrix all add up to the same hours.
+    The wall clock if we have it, otherwise the slice estimate for *the plate
+    this job ran* — a print can lack a start/end pair (an early row, or a
+    hand-logged print entered with no duration). Applied per job rather than per
+    printer so the per-printer table, the tiles and the printer x part matrix all
+    add up to the same hours.
+
+    Per plate, not `total_time_s`: that is the sum over every plate in the
+    export, so one plate of a two-plate project was falling back to the whole
+    project's duration. Same rule as `effective_filament_g`.
     """
     actual = _duration_s(job)
     if actual:
         return actual
-    return (pf.total_time_s or 0) if pf else 0
+    return (pf.time_for_plate(job.plate) or 0) if pf else 0
 
 
 def window_bounds(start: date | None,
@@ -339,6 +344,14 @@ def _add(cell: dict, quantity: int, seconds: int) -> None:
     cell["hours"] += seconds / 3600
 
 
+def _accumulate(into: dict, cell: dict) -> None:
+    """Add one cell into another. Always the raw cell, never a `_rounded` one —
+    rounding then summing compounds the error once per row (#F11)."""
+    into["parts"] += cell["parts"]
+    into["prints"] += cell["prints"]
+    into["hours"] += cell["hours"]
+
+
 def _rounded(cell: dict) -> dict:
     return {**cell, "hours": round(cell["hours"], 1)}
 
@@ -368,14 +381,23 @@ def printer_part_matrix(db: Session, start: date | None = None,
     files = {f.id: f for f in db.scalars(
         select(PrintFile).where(PrintFile.id.in_(file_ids)))} if file_ids else {}
 
+    # Deleting a printer keeps its history with printer_id NULL (see
+    # printers.service.delete), and those jobs used to be dropped here — so the
+    # grid disagreed with the tiles and the parts table directly around it, and
+    # a part only ever printed on the retired machine lost its row entirely
+    # (#F12). They get a column instead, on the right, so the totals reconcile
+    # and the work is still attributed to something.
+    retired = any(j.printer_id not in col for j in jobs)
+    retired_col = n if retired else None
+    if retired:
+        n += 1
+
     # Keyed ("part", id) or the unfiled key, so a part and a part-less print of
     # the same file can never land in the same row.
     cells: dict[tuple, list[dict]] = {}
     labels: dict[tuple, str] = {}
     for j in jobs:
-        i = col.get(j.printer_id)
-        if i is None:            # printer deleted, or a job that never had one
-            continue
+        i = col.get(j.printer_id, retired_col)
         if j.part_id is not None:
             key = ("part", j.part_id)
         else:
@@ -396,9 +418,7 @@ def printer_part_matrix(db: Session, start: date | None = None,
         part = parts_by_id.get(key[1]) if key[0] == "part" else None
         totals = _cell()
         for c in row:
-            totals["parts"] += c["parts"]
-            totals["prints"] += c["prints"]
-            totals["hours"] += c["hours"]
+            _accumulate(totals, c)
         return {
             "part_id": part.id if part else None,
             "name": part.name if part else labels.get(key, UNFILED_UNKNOWN),
@@ -420,24 +440,34 @@ def printer_part_matrix(db: Session, start: date | None = None,
     rows = _sorted([k for k in cells if k[0] == "part"])
     rows += _sorted([k for k in cells if k[0] != "part"])
 
+    # Column and grand totals add the RAW cells, not the rounded ones the row
+    # renders (#F11). Summing display values compounds the 1-dp error once per
+    # row: a column of twenty 20-minute prints came out ~10% under the same
+    # printer's figure in the table above, while row totals — which already
+    # summed raw cells — were right. The page states the two reconcile.
     printer_totals = []
     for i in range(n):
         tot = _cell()
-        for r in rows:
-            c = r["cells"][i]
-            tot["parts"] += c["parts"]
-            tot["prints"] += c["prints"]
-            tot["hours"] += c["hours"]
+        for raw in cells.values():
+            _accumulate(tot, raw[i])
         printer_totals.append(_rounded(tot))
-    grand = {m: sum(t[m] for t in printer_totals) for m in ("parts", "prints")}
-    grand["hours"] = round(sum(t["hours"] for t in printer_totals), 1)
+    grand_raw = _cell()
+    for raw in cells.values():
+        for c in raw:
+            _accumulate(grand_raw, c)
+
+    columns = [{"printer_id": p.id, "name": p.name, "model": p.model}
+               for p in printers]
+    if retired:
+        # printer_id None marks it as not a machine you can click through to.
+        columns.append({"printer_id": None, "name": "Retired", "model": None,
+                        "retired": True})
 
     return {
-        "printers": [{"printer_id": p.id, "name": p.name, "model": p.model}
-                     for p in printers],
+        "printers": columns,
         "rows": rows,
         "printer_totals": printer_totals,
-        "totals": grand,
+        "totals": _rounded(grand_raw),
     }
 
 
@@ -472,8 +502,12 @@ def summary(db: Session, start: date | None = None,
     # All-time this is the size of the library — a part at zero is a real answer
     # to "has this ever been printed?". In a window it's how many distinct parts
     # saw activity, matching what part_stats lists (#31).
+    #
+    # Over `succ`, not `jobs`: cancelling sets ended_at, so a cancelled print is
+    # inside the window, and counting its part made the tile read "1 part with
+    # production" above a table saying "Nothing produced in this period" (#F23).
     if windowed:
-        unique_parts = len({j.part_id for j in jobs if j.part_id is not None})
+        unique_parts = len({j.part_id for j in succ if j.part_id is not None})
     else:
         unique_parts = db.scalar(select(func.count()).select_from(Part)) or 0
 

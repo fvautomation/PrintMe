@@ -82,6 +82,19 @@ function render(){
       <td><div class="rowbtns" data-id="${esc(u.id)}"></div></td>`;
     body.appendChild(tr);
 
+    // A local account's password can be reset from here (#F28). It always
+    // could in principle — that is what the "local" badge next to it means —
+    // but there was no control and no endpoint, so a forgotten operator
+    // password meant a script behind a docker exec on a host with no shell.
+    // Entra accounts get nothing: their credentials live in the directory.
+    if (u.auth_type === 'local') {
+      const pw = document.createElement('button');
+      pw.className = 'btn sm ghost';
+      pw.textContent = 'Set password…';
+      pw.onclick = () => resetPassword(u);
+      tr.querySelector('.rowbtns').appendChild(pw);
+    }
+
     // Offer "adopt identity" on unlinked local accounts when a spare Entra
     // account exists — the rollout path when someone's first Entra sign-in
     // created a second account.
@@ -108,6 +121,18 @@ async function patch(id, payload){
     setStatus('✓ Saved.');
   } catch (e) { setStatus('✗ ' + e.message); }
   loadAll();
+}
+
+async function resetPassword(u){
+  const pw = prompt(`New password for "${u.username}":`);
+  if (pw === null) return;                 // cancelled
+  if (!pw.trim()) { setStatus('✗ Give a password.'); return; }
+  setStatus('Setting password…');
+  try {
+    await api(`/api/users/${u.id}/password`,
+              { method: 'POST', body: JSON.stringify({ password: pw }) });
+    setStatus(`✓ Password set for ${u.username}.`);
+  } catch (e) { setStatus('✗ ' + e.message); }
 }
 
 async function linkPrompt(target, spare){

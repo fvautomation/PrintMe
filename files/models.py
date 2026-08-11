@@ -143,20 +143,64 @@ class PrintFile(Base):
         file (nothing was parsed out of it)."""
         return materials_of(self._plates, self.selected_plate)
 
+    def _for_plate(self, plate: int, field: str, total):
+        """One plate's slice figure, or the file total when that IS the figure.
+
+        `total_*` is the sum over every plate in the export, which is not what
+        printing this file costs: a two-plate project prints one plate per job.
+        Anything asking what a single run costs — an estimate on the queue, or
+        the figure a finished print is credited with — comes through here.
+
+        When the plate carries no figure of its own (an unverified file, a plate
+        index typed in by hand, an export parsed before this detail was stored)
+        the file total stands in *only* on a single-plate file, where it is the
+        same number by definition. On a multi-plate file the total is the sum of
+        the other plates too — which is exactly how one plate came to be
+        credited with all of them — so the answer there is None, "unknown",
+        rather than a figure wrong by a factor of the plate count.
+        """
+        target = plate_of(self._plates, plate)
+        if target is not None and target.get(field):
+            return target[field]
+        return (total or None) if (self.plate_count or 0) <= 1 else None
+
+    def time_for_plate(self, plate: int) -> int | None:
+        """Slice estimate for one run of `plate` (#44/#48)."""
+        return self._for_plate(plate, "prediction_s", self.total_time_s)
+
+    def weight_for_plate(self, plate: int) -> float | None:
+        """Filament one run of `plate` uses. See `time_for_plate`."""
+        return self._for_plate(plate, "weight_g", self.total_weight_g)
+
     @property
     def plate_time_s(self) -> int | None:
-        """Slice estimate for one run of the *selected* plate (#44/#48).
-
-        `total_time_s` is the sum over every plate in the export, which is not
-        what queueing this file costs: a two-plate project prints one plate per
-        job. Anything deciding how much machine time a queue or an approval will
-        take reads this, not the total. None when nothing was parsed.
-        """
-        plate = plate_of(self._plates, self.selected_plate)
-        return (plate.get("prediction_s") or None) if plate else None
+        """What one run of the *selected* plate takes."""
+        return self.time_for_plate(self.selected_plate)
 
     @property
     def plate_weight_g(self) -> float | None:
-        """Filament one run of the selected plate uses. See `plate_time_s`."""
-        plate = plate_of(self._plates, self.selected_plate)
-        return (plate.get("weight_g") or None) if plate else None
+        """Filament one run of the selected plate uses."""
+        return self.weight_for_plate(self.selected_plate)
+
+    @property
+    def plate_objects(self) -> int | None:
+        """Objects on one run of the selected plate.
+
+        `total_objects` sums every plate, so on a two-plate file it reads as
+        though one queue action makes twice what it makes. This is the number
+        `quantity_per_print` is seeded from — but that one is editable, so it
+        answers "what do we credit", not "what is on the plate".
+        """
+        return self._for_plate(self.selected_plate, "object_count",
+                               self.total_objects)
+
+    @property
+    def plate_indexes(self) -> list[int]:
+        """Plate numbers this file exports, or [] when nothing was parsed (#F16).
+
+        Empty means "we don't know", NOT "no plates": an unverified file, or one
+        stored before the plate detail was parsed out. Callers validating a plate
+        number have to treat those two apart — refusing every plate on a file
+        whose plates were never recorded would make it unqueueable.
+        """
+        return [p["index"] for p in self._plates if p.get("index") is not None]

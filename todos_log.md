@@ -97,6 +97,14 @@ batch-4 and 2026-08-05 collisions, resolved the same way.
 Consciously not built. Not blockers — promote one back to `todos.md` if it starts
 actually hurting.
 
+- **The support profile is reported only for a plate that has supports** (#51).
+  Bambu leaves the whole support block at whatever it was last set to, so a plate
+  sliced with supports *off* still carries `support_type = tree(auto)` and a
+  30-degree threshold. Itemising those keys would describe supports that will never
+  be laid down, so `enable_support` gates the section and the one-line summary says
+  "off" — which is the useful answer in that case. Tree geometry
+  (`tree_support_*`) is likewise hidden for a grid or snug plate, where a branch
+  angle means nothing.
 - **No 3D model viewer, and no gcode preview** (#47). The inspector shows the
   plate image Bambu Studio baked into the export, because that is what a sliced
   `.gcode.3mf` contains: `3D/3dmodel.model` in a *sliced* export is a stub, so
@@ -225,7 +233,36 @@ actually hurting.
   has no counterpart on P2 or in the backlog; the move appends and ▲▼ put it
   where it belongs. Also: moving is a per-row *Move to…* select, not drag and
   drop between queue panels — the select is the control that already works on a
-  phone and for the keyboard, and it is the same one the backlog uses.
+  phone and for the keyboard, and it is the same one the backlog uses. Dragging
+  a row now reorders it *within* its queue (#53); dropping it on another
+  printer's panel is still not a move, for the same reason.
+- **The ▲▼ buttons stay alongside dragging** (#53). Not as a fallback: HTML5 drag
+  and drop exists on neither a touch screen nor a keyboard, and the Jobs page gets
+  used on a phone standing next to a machine. Drag is the fast path for "pull the
+  fifth job to the front"; ▲▼ is the only path on half the devices this runs on.
+- **A queue's days figure assumes a number of printing hours a day** (#52).
+  `QUEUE_PRINT_HOURS_PER_DAY` (default 24, round-the-clock) is a deployment
+  setting, and the tooltip names what it used, because the alternative is either a
+  constant buried in the page's JavaScript or no days figure at all — and "26h 15m
+  queued" does not answer "is this done this week?". Per-printer or
+  learned-from-history rates were considered and skipped: this is a planning
+  figure, not a promise, and the queue total it divides is already a floor (#44).
+- **A chosen AMS slot is not stored on the job** (#54). Which spool to run down is
+  a judgement about the machine as it stands, so it applies to that one start;
+  a queued "take it from A3" would still be pointing at A3 after three reloads. The
+  consequence is that *Start next* offers no slot choice — it does not know which
+  job it is about to run — and neither does a re-queued copy.
+- **A tray whose material differs from the slice is allowed, not refused** (#54).
+  The chooser shows every tray's material next to every filament's, so picking a
+  mismatch is a decision — a tray whose RFID reads wrong, or a substitution someone
+  has thought about — and not a slip. It warns before Start and the server logs it,
+  which is what explains the print that came off wrong. Refusing it would leave no
+  way to print at all from a tray the AMS is mis-reporting.
+- **No external-spool option in the slot chooser** (#54). `use_ams` is a property
+  of the queued job (`ams_mapping:[255]`), and Bambu's LAN protocol documents no
+  tray value for "the external spool" — inventing one would be guessing at the
+  wire format. A job that should print off the spool is queued that way, and the
+  chooser says so rather than offering a tray it cannot deliver.
 - **Only a queued job can change queues** (#43). A starting or printing job is
   on the machine that is running it — the file is already on its SD card — so
   moving it is Cancel, then move, then Start. A finished one is history and

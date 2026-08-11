@@ -198,3 +198,130 @@ def test_start_seen_entry_dropped_when_job_leaves_printing(monkeypatch, Session)
     # A later sweep (job no longer PRINTING) prunes any stale leftovers too.
     mon._sweep()
     assert job_id not in mon._start_seen
+
+
+# --- a stale 100% must not conclude a print we have not seen running (#F03) --
+#
+# `mc_percent` lives in the delta-merged MQTT snapshot and is not reset when a
+# new print starts, so it holds 100 from the previous print until the printer
+# volunteers a fresh value. The sweep used to set seen_running and test for
+# completion on the same pass, so one report that flipped the state to RUNNING
+# without carrying a new percentage marked the just-started job SUCCESS in a
+# fraction of a second — crediting its objects — and the real print then ran
+# untracked, because the cooldown suppressed re-adoption.
+
+def test_a_stale_hundred_does_not_conclude_a_print_never_seen_running(
+        monkeypatch, Session):
+    job = _run_sweep(monkeypatch, Session, "RUNNING", 100, seen_running=False)
+    assert job.status == PRINTING
+    assert job.seen_running is True      # observed now; trusted from here on
+
+
+def test_the_next_sweep_still_concludes_it_at_a_hundred(monkeypatch, Session):
+    """Only the *first* sighting is distrusted — a real finish still lands."""
+    job = _run_sweep(monkeypatch, Session, "RUNNING", 100, seen_running=True)
+    assert job.status == SUCCESS
+
+
+def test_starting_a_print_clears_the_previous_prints_progress(monkeypatch):
+    """The root cause, fixed at the source: start_job drops the stale value."""
+    from printers.mqtt_client import PrinterMQTTClient
+
+    client = PrinterMQTTClient.__new__(PrinterMQTTClient)
+    import threading
+    client._lock = threading.Lock()
+    client._state = {"mc_percent": 100, "gcode_state": "FINISH",
+                     "subtask_name": "old.gcode.3mf", "nozzle_temper": 220}
+    client.forget_print_progress()
+    snap = client.snapshot()
+    assert "mc_percent" not in snap and "gcode_state" not in snap
+    assert snap["nozzle_temper"] == 220   # machine state is not a print's state
+
+
+# --- cancelling must not hand the print back as an "external" job (#F02) -----
+
+def test_cancelling_a_running_print_is_not_re_adopted_as_external(
+        monkeypatch, Session):
+    """One cancel, one row, nothing produced.
+
+    cancel_job runs on a request thread, so the sweep never sees the job leave
+    PRINTING. Three seconds later it found a printer still reporting RUNNING
+    with no active job — the signature of a print started outside PrintMe — and
+    opened a second row for the print that had just been cancelled.
+    """
+    from jobs import service as jobs_service
+    from jobs.models import CANCELLED
+
+    with Session() as db:
+        # _adopt_external only scans *enabled* printers — without this row the
+        # test can't fail no matter what the monitor does.
+        db.add(printers.models.Printer(id=1, name="P1", model="H2D",
+                                       ip_address="10.0.0.9", access_code="x",
+                                       enabled=True))
+        db.commit()
+        job = _printing_job(db)
+        job_id = job.id
+
+    fake_status = SimpleNamespace(online=True, gcode_state="RUNNING",
+                                  progress_pct=40, error_code=None,
+                                  subtask_name="x.gcode.3mf", remaining_min=30)
+    fake_client = SimpleNamespace(stop_print=lambda: True)
+    fake_manager = SimpleNamespace(status=lambda pid: fake_status,
+                                   get_client=lambda pid: fake_client)
+    monkeypatch.setattr(jobs_service, "manager", fake_manager)
+    monkeypatch.setattr(monitor_mod, "manager", fake_manager)
+    monkeypatch.setattr(monitor_mod, "SessionLocal", Session)
+
+    mon = JobMonitor()
+    monkeypatch.setattr(monitor_mod, "monitor", mon)
+
+    with Session() as db:
+        jobs_service.cancel_job(db, db.get(Job, job_id))
+
+    # The printer keeps reporting RUNNING for a while after a stop.
+    mon._sweep()
+    mon._sweep()
+
+    with Session() as db:
+        rows = db.query(Job).all()
+        assert len(rows) == 1, [(r.id, r.source, r.status) for r in rows]
+        assert rows[0].status == CANCELLED
+
+
+def test_a_genuinely_different_print_is_still_adopted_after_a_cancel(
+        monkeypatch, Session):
+    """The suppression is keyed by name, not a blanket mute on the printer."""
+    from jobs import service as jobs_service
+    from jobs.models import SOURCE_EXTERNAL
+
+    with Session() as db:
+        db.add(printers.models.Printer(id=1, name="P1", model="H2D",
+                                       ip_address="10.0.0.9", access_code="x",
+                                       enabled=True))
+        db.commit()
+        job = _printing_job(db)
+        job_id = job.id
+
+    fake_status = SimpleNamespace(online=True, gcode_state="RUNNING",
+                                  progress_pct=40, error_code=None,
+                                  remaining_min=30, subtask_name="x.gcode.3mf")
+    fake_client = SimpleNamespace(stop_print=lambda: True)
+    fake_manager = SimpleNamespace(status=lambda pid: fake_status,
+                                   get_client=lambda pid: fake_client)
+    monkeypatch.setattr(jobs_service, "manager", fake_manager)
+    monkeypatch.setattr(monitor_mod, "manager", fake_manager)
+    monkeypatch.setattr(monitor_mod, "SessionLocal", Session)
+
+    mon = JobMonitor()
+    monkeypatch.setattr(monitor_mod, "monitor", mon)
+    with Session() as db:
+        jobs_service.cancel_job(db, db.get(Job, job_id))
+    mon._sweep()
+
+    fake_status.subtask_name = "something-else.gcode.3mf"  # a new print starts
+    mon._sweep()
+
+    with Session() as db:
+        adopted = [j for j in db.query(Job).all() if j.source == SOURCE_EXTERNAL]
+        assert len(adopted) == 1
+        assert adopted[0].remote_name == "something-else.gcode.3mf"

@@ -156,3 +156,69 @@ def test_unverified_file_cannot_queue(db, printer):
     db.commit()
     with pytest.raises(JobError, match="verification"):
         service.create_jobs(db, JobCreate(file_id=bad.id))
+
+
+# --- a plate the file doesn't export is refused up front (#F16) ------------- #
+# The Plate box is a free number input. A plate that isn't in the file failed
+# nowhere until the printer refused it: the estimate fell back to the file's
+# totals so the queue row showed a plausible time and filament figure, and AMS
+# preflight found no filaments to map. The operator found out at the machine.
+
+import json as _json
+
+
+@pytest.fixture
+def two_plate_file(db):
+    f = PrintFile(original_filename="clip.gcode.3mf", stored_name="u2",
+                  sha256="d" * 64, size_bytes=1, verified=True, plate_count=2,
+                  selected_plate=1,
+                  plates_json=_json.dumps([
+                      {"index": 1, "prediction_s": 3600, "weight_g": 20.0},
+                      {"index": 2, "prediction_s": 7200, "weight_g": 55.5}]))
+    db.add(f)
+    db.commit()
+    db.refresh(f)
+    return f
+
+
+def test_queueing_a_plate_the_file_does_not_have_is_refused(db, two_plate_file):
+    with pytest.raises(JobError, match="no plate 3"):
+        service.create_jobs(db, JobCreate(file_id=two_plate_file.id, plate=3))
+
+
+def test_the_refusal_names_the_plates_that_do_exist(db, two_plate_file):
+    with pytest.raises(JobError, match="exports plates 1 and 2"):
+        service.create_jobs(db, JobCreate(file_id=two_plate_file.id, plate=9))
+
+
+def test_the_plates_it_does_have_still_queue(db, two_plate_file):
+    for plate in (1, 2):
+        jobs = service.create_jobs(db, JobCreate(file_id=two_plate_file.id,
+                                                 plate=plate))
+        assert jobs[0].plate == plate
+
+
+def test_a_file_whose_plates_were_never_parsed_is_not_blocked(db, pf):
+    """Empty plate list means "unknown", not "no plates" — refusing every plate
+    on an older or unparsed file would make it unqueueable."""
+    assert service.create_jobs(db, JobCreate(file_id=pf.id, plate=1))
+
+
+# --- a failed start must not leave two jobs on one position (#F20) ---------- #
+
+def test_a_job_that_fails_to_start_goes_back_to_the_front_alone(db, printer, pf):
+    """start_job commits STARTING before the blocking upload, and
+    _next_position counts only QUEUED rows — so a job queued during the transfer
+    was handed the starting job's position. Both then sat on the same number,
+    and the page (which sorts on position alone) listed them in the opposite
+    order to the one "Start next" resolves."""
+    a = service.create_jobs(db, JobCreate(printer_id=printer.id, file_id=pf.id))[0]
+    a.status = "starting"           # as start_job leaves it during the upload
+    db.commit()
+    b = service.create_jobs(db, JobCreate(printer_id=printer.id, file_id=pf.id))[0]
+
+    service._requeue(db, a)         # the transfer fails
+
+    queue = service.queue_for_printer(db, printer.id)
+    assert [j.id for j in queue] == [a.id, b.id]        # the retry keeps its turn
+    assert len({j.position for j in queue}) == 2        # and no shared position

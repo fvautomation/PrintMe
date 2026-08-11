@@ -65,6 +65,16 @@ class Job(Base):
     part_id: Mapped[int | None] = mapped_column(
         ForeignKey("parts.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    # The request this print was approved for, when it came from one (#F29).
+    # Approving used to record the decision only as prose on the request row, so
+    # nothing tied the queue items back to it: you could not tell which prints
+    # filled which request, and deleting the request dropped the note while its
+    # jobs stayed queued. SET NULL, not CASCADE — the print still happened and
+    # its production still counts once the paperwork is gone.
+    request_id: Mapped[int | None] = mapped_column(
+        ForeignKey("part_requests.id", ondelete="SET NULL"), nullable=True,
+        index=True
+    )
 
     plate: Mapped[int] = mapped_column(Integer, default=1)
     quantity: Mapped[int] = mapped_column(Integer, default=1)  # credited on success
@@ -98,12 +108,18 @@ def effective_filament_g(job: Job, print_file) -> float:
     """Grams of filament to credit this job.
 
     One rule, used by both stats and the API so they can never disagree: an
-    explicit per-job override wins, otherwise fall back to the linked file's
-    parsed 3mf weight, otherwise nothing is known (0.0). `print_file` may be
-    None — the file was deleted (#17), or an external print matched nothing.
+    explicit per-job override wins, otherwise fall back to the parsed weight of
+    *the plate this job ran*, otherwise nothing is known (0.0). `print_file` may
+    be None — the file was deleted (#17), or an external print matched nothing.
+
+    The plate, not the file's totals: `total_weight_g` is the sum over every
+    plate in the export, so a job that ran one plate of a two-plate project was
+    being credited with the filament of both. That made the same row show an
+    estimate of 20 g beside a usage of 75.5 g, and inflated every filament
+    figure on Stats, Reports and the CSV.
     """
     if job.filament_g is not None:
         return job.filament_g
     if print_file is not None:
-        return print_file.total_weight_g or 0.0
+        return print_file.weight_for_plate(job.plate) or 0.0
     return 0.0

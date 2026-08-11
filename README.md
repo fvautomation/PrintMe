@@ -78,6 +78,12 @@ Four roles, each a superset of the one below it. An admin assigns them from
 `viewer` is for people who need to see the shop floor and request parts but must
 not drive the machines. `requester` sees only the request form.
 
+An admin can reset a **local** account's password from `/users` ("Set password…"),
+which is the answer to "an operator forgot theirs" — previously that needed
+`reset_admin_password.py` behind a `docker exec`. Accounts that sign in with
+Microsoft have no such control: their credentials live in the directory, and a
+local password on one would be a second, quieter way in.
+
 ## Microsoft (Entra ID) login
 
 Set `MS_OAUTH_ENABLED=true`, `MS_CLIENT_ID`, `MS_CLIENT_SECRET`, and
@@ -176,11 +182,18 @@ settings matter for that:
    **Look inside a file** before printing it: the 🔍 on a row (or its thumbnail)
    opens the plate preview Bambu Studio baked in, the size of what's on it
    (W × D × H in mm, prime tower excluded), print time, filament, layer count, and
-   the profile it was sliced with — layer height, walls, infill, supports, brim,
-   temperatures. Multi-plate exports have a picture and a set of figures per
+   the profile it was sliced with — layer height, walls, infill, brim,
+   temperatures. A plate that has **supports** gets its own section for them: type
+   and style, the overhang threshold, the gap left above, below and to the side of
+   the part, what they are printed in, and the interface layers — the settings that
+   decide whether supports come off cleanly. A plate with no supports says just
+   that, because a Bambu export leaves the whole support block at whatever it was
+   last set to, and itemising it would describe supports that never get laid down.
+   Multi-plate exports have a picture and a set of figures per
    plate. It is read out of the stored file when you open it, so files uploaded
    long before this existed show just as much. It is not a 3D viewer: a sliced
    export contains no model mesh, only the rendered preview and the gcode.
+   The same inspector opens from a queue row on the Jobs page.
 3. **Jobs** — add a file to a printer's queue, reorder freely, and **explicitly
    Start** (nothing auto-starts). On `FINISH` the job is logged success and the
    plate's object count is credited to the part; on `FAILED` the error is logged.
@@ -188,11 +201,28 @@ settings matter for that:
    it to another printer or back to the general queue, and the general queue's
    *Assign to…* sends it out again. A print that is already running stays on its
    machine — cancel it first.
+   **Reorder by dragging** a row up or down its queue, including the general
+   queue; ▲▼ still move one place at a time, which is the route on a phone or a
+   keyboard. Dragging stays inside one queue — sending work to another machine is
+   *Move to…*, because a queue position means nothing in a queue it isn't in.
    Every queued row carries **how long it will take and what it prints in** —
    the slicer's estimate for *that job's plate*, not the file's all-plate total —
-   and each queue heads with its own total ("5 queued · 12h 40m"), so print order
-   can be chosen on time and spools instead of on file names. A job whose file was
-   never sliced has no estimate, so a total containing one reads as `12h 40m+`.
+   and the **🔍** beside its name opens the same file inspector the Files page has,
+   at that job's plate, so "is this the right thing, sliced the right way?" can be
+   answered without leaving the queue.
+   Each queue heads with its own total — "5 queued · 12h 40m (760 min) · ≈1.2 days"
+   — so print order can be chosen on time and spools instead of on file names. The
+   days figure divides by `QUEUE_PRINT_HOURS_PER_DAY` (default 24, round-the-clock;
+   set it to a staffed shift if plates only get changed while someone is in). A job
+   whose file was never sliced has no estimate, so a total containing one reads as
+   `12h 40m+` — a floor, never a quiet under-report.
+   **Filament slots**: a print's filaments are matched to AMS trays on material and
+   colour, which is right whenever one tray holds what the plate needs. When two
+   hold the same thing and it matters which spool gets used down, *Slots…* on the
+   row (or clicking the ⚠ AMS warning, which is the same dialog) names the tray for
+   each filament and starts the print. The choice applies to that start only — it
+   isn't saved on the job, because which spool to run down is about the machine as
+   it stands right now.
 4. **Log book** (bottom of the Jobs page) — every print the machines run, not
    just PrintMe's own. A print started from Bambu Studio, Bambu Handy or the
    printer's touchscreen is adopted from telemetry and logged too, tagged
@@ -222,6 +252,16 @@ settings matter for that:
    a date range (the range lives in the page URL, so it can be bookmarked).
    External prints count toward machine time and filament; they only add to
    parts produced when they matched a library file.
+
+   **Every figure is per plate run, not per file.** A job prints one plate, so
+   the filament and time it is credited with are that plate's — a two-plate
+   project's `total_weight_g` is both plates added together and would over-state
+   either one. The estimate shown on the queue and the figure the finished print
+   is booked at come from the same accessor, so they cannot drift apart.
+
+   Work done on a printer that has since been **deleted** keeps its history, and
+   appears in the *Parts per printer* grid under a **Retired** column — so the
+   grid always reconciles with the tiles above it.
    A print that **isn't filed against a part** still shows up, under the name of
    the file it printed (or the name the printer gave the task), marked *not filed*
    at the end of both part tables — with a tile counting how many there are. It
@@ -248,6 +288,12 @@ settings matter for that:
    attachment request has no part, so the list is newest-upload-first, which puts
    the file you just sliced for it at the top. The decision note records which
    file was queued, so the choice is checkable afterwards from the request row.
+
+   **One approval per request, however many times the button is pressed.** A
+   request is claimed out of *pending* in the same step that queues it, so two
+   overlapping decisions can't both land — the second is refused with
+   "Request already approved" rather than putting a duplicate set of plate runs
+   on the queue behind the first.
 
    **The approve dialog measures what was attached**, because a filename says
    nothing about the object and the two questions in front of the approver are

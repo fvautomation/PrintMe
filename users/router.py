@@ -9,7 +9,13 @@ from auth.permissions import require_admin
 from core.database import get_db
 from core.templates import templates
 from users import service
-from users.schemas import LinkOAuthRequest, UserCreate, UserRead, UserUpdate
+from users.schemas import (
+    LinkOAuthRequest,
+    PasswordReset,
+    UserCreate,
+    UserRead,
+    UserUpdate,
+)
 from users.service import UserAdminError
 
 router = APIRouter()
@@ -55,6 +61,27 @@ def api_update(user_id: int, data: UserUpdate, request: Request,
         user = service.update_user(db, user, role=data.role,
                                    is_active=data.is_active,
                                    actor_id=request.state.user_id)
+    except UserAdminError as exc:
+        raise HTTPException(409, str(exc))
+    return _read(user)
+
+
+@router.post("/api/users/{user_id}/password", response_model=UserRead,
+             dependencies=[Depends(require_admin)])
+def api_set_password(user_id: int, data: PasswordReset,
+                     db: Session = Depends(get_db)):
+    """Reset a local account's password (#F28).
+
+    Admin-only and no current-password check: this is the "an operator forgot
+    theirs" path, not self-service. An admin who can already change roles and
+    disable accounts can lock anyone out anyway, so requiring the old password
+    would protect nothing and leave the app with no in-app remedy at all.
+    """
+    user = service.get(db, user_id)
+    if not user:
+        raise HTTPException(404, "User not found")
+    try:
+        user = service.set_password(db, user, data.password)
     except UserAdminError as exc:
         raise HTTPException(409, str(exc))
     return _read(user)

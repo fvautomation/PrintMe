@@ -1,0 +1,18 @@
+{# Look at a print file before printing it (#47), from wherever it is reachable
+   (#50). Everything in it is read out of the stored 3mf on demand: the plate
+   Bambu Studio rendered, how big the thing on it is, the support profile and the
+   settings it was sliced with. It is not a 3D viewer — a sliced export contains
+   no model mesh, only the rendered preview and the gcode.
+
+   Include this once per page and load static/js/inspector.js with it; the pages
+   that do (files.html, jobs.html) then only have to call openInspector(). The
+   dialog deliberately owns no page state — it is driven entirely by
+   GET /api/files/{id}/analysis — so it behaves identically on both. #}
+<dialog id="inspect-dialog">
+  <div class="ins-head">
+    <h2 id="ins-title">File</h2>
+    <button id="ins-close" class="icon-btn" title="Close">✕</button>
+  </div>
+  <div id="ins-body"></div>
+</dialog>
+<script src="/static/js/inspector.js"></script>
