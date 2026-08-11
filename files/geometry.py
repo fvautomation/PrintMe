@@ -37,6 +37,8 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from files.zipsafe import MAX_MODEL_BYTES, MemberTooLarge, read_member
+
 # 3MF core namespace. The spec pins it, so matching on it (rather than stripping
 # every namespace) keeps a same-named element from some other schema out.
 _3MF_NS = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
@@ -244,7 +246,16 @@ def _measure_3mf(data: bytes) -> Measurement:
         if model is None:
             return Measurement(kind="3mf", ok=False, sliced=sliced,
                                error="no 3D model part inside the 3mf")
-        root = ET.fromstring(zf.read(model))
+        # The one member here that is legitimately large — 3MF stores vertices
+        # as XML — and the one an approver opens on a requester's upload, so it
+        # is capped rather than read on trust (#58).
+        try:
+            root = ET.fromstring(read_member(zf, model, MAX_MODEL_BYTES))
+        except MemberTooLarge as exc:
+            return Measurement(
+                kind="3mf", ok=False, sliced=sliced,
+                error=f"too big to measure here: {exc}. Download it and check "
+                      "the size in the slicer.")
 
     unit = (root.get("unit") or "millimeter").lower()
     scale = _UNIT_MM.get(unit, 1.0)

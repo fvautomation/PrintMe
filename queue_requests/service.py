@@ -21,6 +21,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, selectinload
 
 from core.config import settings
+from core.database import is_lock_error
 from files import service as files_service
 from files.models import Part, PrintFile
 from files.threemf import parse_3mf
@@ -54,15 +55,6 @@ MAX_REQUEST_QUANTITY = 10_000
 
 class RequestError(Exception):
     """Expected request-operation failure (mapped to HTTP 4xx)."""
-
-
-def _is_lock_error(exc: OperationalError) -> bool:
-    """True for SQLite's "database is locked" / "busy" family, nothing else.
-
-    A disk or schema failure is not a lost race and must not be reported as
-    one — it has to keep bubbling up as a 500 with a traceback behind it.
-    """
-    return "locked" in str(exc.orig).lower() or "busy" in str(exc.orig).lower()
 
 
 def get(db: Session, request_id: int) -> PartRequest | None:
@@ -160,7 +152,7 @@ def _claim(db: Session, req: PartRequest, status: str, decider_id: int) -> None:
         # WAL: this session already has a read snapshot, and the other decision
         # committed inside it, so the write is refused outright rather than
         # waiting (SQLITE_BUSY_SNAPSHOT). Same outcome as losing the race.
-        if not _is_lock_error(exc):
+        if not is_lock_error(exc):
             raise
         matched = 0
     if matched != 1:

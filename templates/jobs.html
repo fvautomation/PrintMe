@@ -676,15 +676,36 @@ if (addBtn) addBtn.onclick=()=>{
     +printers.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   document.getElementById('in-copies').value=1;
   const vf=files.filter(f=>f.verified);
-  document.getElementById('sel-file').innerHTML=vf.map(f=>`<option value="${esc(f.id)}" data-plate="${esc(f.selected_plate)}" data-qty="${esc(f.quantity_per_print)}">${esc(f.original_filename)}</option>`).join('');
+  document.getElementById('sel-file').innerHTML=vf.map(f=>`<option value="${esc(f.id)}" data-plate="${esc(f.selected_plate)}" data-qty="${esc(f.quantity_per_print)}" data-objects="${esc(JSON.stringify(f.objects_by_plate||{}))}">${esc(f.original_filename)}</option>`).join('');
   syncFileDefaults(); dlg.showModal();
 };
 document.getElementById('add-cancel').onclick=()=>dlg.close();
 document.getElementById('sel-file').onchange=syncFileDefaults;
+// Plate is a free number input, so Qty has to follow it (#59). It used to be
+// wired to the file select alone, and each option carried a single plate/qty
+// pair — so typing a different plate left Qty on the plate you had moved away
+// from, and create_jobs took both at face value. The job then credited the
+// wrong number of objects when it finished, with nothing anywhere saying so.
+document.getElementById('in-plate').addEventListener('input',syncPlateQty);
 function syncFileDefaults(){
   const o=document.getElementById('sel-file').selectedOptions[0]; if(!o)return;
   document.getElementById('in-plate').value=o.dataset.plate||1;
   document.getElementById('in-qty').value=o.dataset.qty||1;
+}
+function syncPlateQty(){
+  const o=document.getElementById('sel-file').selectedOptions[0]; if(!o)return;
+  const plate=document.getElementById('in-plate').value;
+  // Back on the file's own plate: its editable quantity_per_print is the
+  // deliberate answer for that one, and the raw object count would overwrite it.
+  if(plate===String(o.dataset.plate)){
+    document.getElementById('in-qty').value=o.dataset.qty||1; return;
+  }
+  let counts={};
+  try{ counts=JSON.parse(o.dataset.objects||'{}'); }catch(e){ /* unparsed file */ }
+  // Nothing known about that plate (not exported, or never parsed) — leave the
+  // field alone rather than writing a made-up number into it. The server
+  // refuses a plate the file doesn't have anyway.
+  if(counts[plate]!=null) document.getElementById('in-qty').value=counts[plate];
 }
 document.getElementById('add-form').addEventListener('submit',async e=>{
   e.preventDefault();

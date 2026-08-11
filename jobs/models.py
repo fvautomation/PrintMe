@@ -7,10 +7,12 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -27,6 +29,15 @@ CANCELLED = "cancelled"
 
 ACTIVE_STATES = (STARTING, PRINTING)
 TERMINAL_STATES = (SUCCESS, FAILED, CANCELLED)
+# Everything a job can still be moved *out of*. The `expect` set for every
+# terminal transition (jobs.service._transition), so a write that arrives after
+# the row already finished is a no-op instead of an overwrite (#56).
+NON_TERMINAL_STATES = (QUEUED, STARTING, PRINTING)
+
+# Rendered into the partial index's WHERE clause below. Derived from
+# ACTIVE_STATES rather than typed out again so the index can never drift from
+# the constant the Python guards test against.
+_ACTIVE_SQL = ", ".join(f"'{s}'" for s in ACTIVE_STATES)
 
 # How the print got started (#22).
 #   queue    — PrintMe uploaded + started it from a queue (start_job).
@@ -45,6 +56,23 @@ SOURCE_MANUAL = "manual"
 
 class Job(Base):
     __tablename__ = "jobs"
+
+    # One printer prints one thing at a time, so at most one of its jobs may be
+    # non-terminal-and-started (#55). The compare-and-set in
+    # jobs.service._transition stops *one job* being started twice; only a
+    # constraint over the printer stops *two different jobs* being started on
+    # one machine, because both starters read the busy check before either
+    # wrote and both were legitimately told the printer was free.
+    #
+    # Partial (SQLite supports it): terminal rows are history and a printer
+    # accumulates thousands of them. printer_id NULL is exempt by construction —
+    # SQLite treats NULLs as distinct in a unique index — which is right, since
+    # a NULL here means the general backlog (never active) or a history row
+    # whose printer was deleted.
+    __table_args__ = (
+        Index("uq_jobs_one_active_per_printer", "printer_id", unique=True,
+              sqlite_where=text(f"status IN ({_ACTIVE_SQL})")),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     # NULL printer_id => either a job in the general backlog (unassigned, #13)

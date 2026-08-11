@@ -194,6 +194,28 @@ class PrintFile(Base):
         return self._for_plate(self.selected_plate, "object_count",
                                self.total_objects)
 
+    def objects_for_plate(self, plate: int) -> int | None:
+        """Objects on one run of `plate` (#59). See `time_for_plate`.
+
+        The per-plate answer `quantity_per_print` only ever gave for the
+        *selected* plate. Queueing plate 2 of a project credited plate 1's
+        object count, because that is the only count the file row carries — so
+        a job that made 2 was recorded as making 8, or the other way round, and
+        the part total was wrong by the difference every time it ran.
+        """
+        return self._for_plate(plate, "object_count", self.total_objects)
+
+    @property
+    def objects_by_plate(self) -> dict[int, int]:
+        """Object count per plate index, for a UI that lets the plate be typed.
+
+        Only plates that actually declare a count appear, so a caller can tell
+        "this plate makes 4" from "nothing was parsed for that plate" — which is
+        the difference between resyncing a quantity field and leaving it alone.
+        """
+        return {p["index"]: int(p["object_count"]) for p in self._plates
+                if p.get("index") is not None and p.get("object_count")}
+
     @property
     def plate_indexes(self) -> list[int]:
         """Plate numbers this file exports, or [] when nothing was parsed (#F16).

@@ -20,6 +20,7 @@ from core.config import settings
 from core.database import get_db
 from core.templates import templates
 from files import service, threemf
+from files.zipsafe import MAX_THUMBNAIL_BYTES, MemberTooLarge, read_member
 from files.schemas import (
     FileRead,
     FileUpdate,
@@ -263,8 +264,11 @@ def api_thumbnail(file_id: int, plate: int | None = None,
         raise HTTPException(404, "No thumbnail")
     try:
         with zipfile.ZipFile(service.stored_path(pf)) as zf:
-            png = zf.read(thumb)
-    except (KeyError, OSError, zipfile.BadZipFile):
+            # Capped like every other member read out of an uploaded zip (#58):
+            # the name comes from inside the file too, so "it's only a preview"
+            # is not a reason to read whatever it points at.
+            png = read_member(zf, thumb, MAX_THUMBNAIL_BYTES)
+    except (KeyError, OSError, zipfile.BadZipFile, MemberTooLarge):
         raise HTTPException(404, "Thumbnail not available")
     # no-cache: force revalidation so a re-uploaded/replaced file's preview never
     # shows a stale cached image. The frontend also appends a ?v=<sha> buster.

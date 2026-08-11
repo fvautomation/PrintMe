@@ -76,6 +76,11 @@ class FileRead(BaseModel):
     plate_time_s: int | None = None
     plate_weight_g: float | None = None
     plate_objects: int | None = None
+    # Objects per plate index (#59), for the add-to-queue dialog: Plate is a
+    # free number input, so the quantity beside it has to follow what is typed
+    # there rather than staying on the selected plate's count. Absent plates
+    # mean "not parsed", not "zero objects".
+    objects_by_plate: dict[int, int] = {}
 
 
 class FileUpdate(BaseModel):

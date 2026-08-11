@@ -415,6 +415,31 @@ the file's own name and size, comes out of the analysis response.
 in a shared script is the same silent-and-total failure as one in a page's inline
 block, and it takes two pages instead of one.
 
+### One figure per plate, including the count (#59)
+
+Everything a queue row shows about what a print costs is read at *the job's own
+plate* through `PrintFile._for_plate` — `time_for_plate`, `weight_for_plate`,
+and now `objects_for_plate`. The last one was the gap: `quantity_per_print` is a
+single editable column on the file row, seeded from the **selected** plate, and
+it was the default for every plate. Queueing plate 2 of a project therefore
+credited plate 1's object count, so a job that made 2 was recorded as making 8
+and the part total drifted by the difference every time it ran — silently, since
+nothing about the row looked wrong.
+
+`create_jobs` now defaults from the plate it will actually run, keeping
+`quantity_per_print` for the plate it describes (it is editable, so it is a
+deliberate answer for that one — "one of these two comes off scrap"), and
+falling back to it when the named plate declares no count of its own. An
+explicit `quantity` is still taken as given: this fixed a stale default, it did
+not remove the field.
+
+The other half is the dialog, because the client is what *sent* the stale
+number. `Plate` is a free number input wired only to the file select, so Qty
+stayed on the plate you had moved away from; `FileRead.objects_by_plate` carries
+the per-plate counts to the page and `syncPlateQty` follows what is typed.
+Absent plates in that map mean "not parsed", not "zero objects", so the field is
+left alone rather than filled with a made-up number.
+
 ### Which AMS tray a print pulls from (#54)
 
 `ams_mapping` is resolved by matching each of the plate's filaments to a loaded
@@ -625,6 +650,100 @@ without a single `if source == 'manual'` anywhere downstream.
   second "tray clip" next to "Tray clip" and split the produced total.
 - Validation runs before anything is written, so a rejected entry never leaves a
   half-created part behind.
+
+---
+
+## A job's status is never read-then-written (#55 / #56)
+
+Every print is driven by two threads that never speak to each other: a **request
+thread** (Start, Cancel) and the **JobMonitor sweep**, each on its own Session.
+So `if job.status == X: job.status = Y` is only ever correct when nothing else
+is writing the row — and something else always is. Both writers land, the second
+one wins blind, and nothing records that the first happened.
+
+The rule is therefore: **every status change is a compare-and-set**, through
+`jobs.service._transition(db, job, to, expect=(...))`, which UPDATEs
+`WHERE id = ? AND status IN expect` and reports whether it matched a row. Same
+shape as `queue_requests.service._claim` (#49) for the same reason — the UPDATE
+is the lock, since SQLite takes the write lock when it runs, so the loser waits
+and then matches nothing. Losing returns False rather than raising, because what
+it means differs per caller: refusing a start is a 409, a dropped completion is
+a log line.
+
+Where that bites:
+
+- **Starting.** `start_job` does every read first (queued? assigned? printer
+  connected? filaments loaded?), then claims `queued -> starting`, and only then
+  touches anything the outside world can see — the printer, the FTP upload, the
+  start command. The claim is the line between the two halves. Before it moved
+  there the guards were separated from the write by AMS resolution and a
+  two-second recovery sleep, so a double-clicked Start ran the second half
+  twice: two uploads, two `start_print`s, two non-terminal rows.
+- **Finishing.** `cancel_job`, `mark_success` and `mark_failed` all guard on the
+  status they move *from*. Cancelling in the few seconds the sweep sees a print
+  finish used to be a coin toss between recording a completed print as
+  `cancelled` (its part credit silently lost) and a cancelled one as `success`
+  (production counted that never happened).
+- **Mid-start cancel.** The FTP transfer is long enough to cancel during, so the
+  `starting -> printing` write and `_requeue`'s `starting -> queued` release are
+  both conditional too. A cancel that lands mid-upload stands, and the printer
+  is told to stop rather than being left running a print whose row says
+  cancelled.
+
+**One printer, one active job**, enforced by the partial unique index
+`uq_jobs_one_active_per_printer` on `jobs (printer_id) WHERE status IN
+('starting','printing')`. A per-row compare-and-set cannot cover this half:
+starting two *different* jobs on one machine gives each writer its own row to
+claim, and `active_job_for_printer` told both of them the truth — the printer
+was free when they asked. Partial, so the thousands of terminal history rows a
+printer accumulates stay outside it; `printer_id IS NULL` is exempt by SQLite's
+rule that NULLs are distinct, which is right, because NULL means the general
+backlog or a history row whose printer was deleted. The `IntegrityError` it
+raises is caught in `start_job` and reported as the same "Printer is busy"
+the pre-check gives, and in `record_external_start` as "don't adopt", so a
+sweep that crossed a start never duplicates a row.
+
+---
+
+## A zip member is never read on trust (#58)
+
+A `.3mf` is a zip, and `zf.read(name)` decompresses a whole member with no
+ceiling. `MAX_UPLOAD_MB` (200 by default) bounds the **compressed** upload; the
+compression ratio does the rest, so a few hundred KB on disk becomes as much
+memory as the sender likes. PrintMe is a single process — an OOM is not a failed
+request, it is the app going away for everyone mid-print, JobMonitor included.
+And it is not self-inflicted: uploading is open to `requester`, the
+lowest-privileged role, while a request attachment is parsed server-side when an
+**approver** opens the inspect dialog.
+
+So every read of a member goes through `files.zipsafe.read_member(zf, name,
+limit)`, which checks the declared `ZipInfo.file_size` from the central
+directory — free to read — and refuses before decompressing anything. The caps
+live in that one module: `MAX_CONFIG_BYTES` for the XML/JSON metadata,
+`MAX_THUMBNAIL_BYTES` for the baked plate preview, `MAX_MODEL_BYTES` for
+`3D/3dmodel.model`, the one member that is legitimately large because 3MF stores
+vertices as XML.
+
+Two things worth knowing about the shape of it:
+
+- **No compression-ratio check.** Python's `ZipExtFile` already stops
+  decompressing at the declared `file_size`, so a header that lies low cannot
+  overrun the cap; a ratio rule would only catch members already inside their
+  cap, while legitimate 3mf metadata is repetitive XML that compresses 50:1.
+  The absolute cap is the check that holds.
+- **Refusal is an outcome, not a crash.** An oversized `slice_info.config` is a
+  verification failure with a reason on `PrintFile.verify_error`, exactly like
+  any other unusable upload. A bad `model_settings.config` degrades (the parse
+  already has fallbacks for it being absent); a bad bbox costs the inspector its
+  footprint figures and nothing else; an oversized mesh tells the approver to
+  check the size in the slicer.
+
+`_read_gcode_head` is the exception that proves the rule: a plate's gcode is
+legitimately hundreds of megabytes, so the member cannot be capped and the
+*scan* is bounded instead — `_MAX_HEAD_LINES` and `_MAX_HEAD_LINE_BYTES`, since
+a file that simply never writes `CONFIG_BLOCK_END` would otherwise fill the
+config dict with a key per line, and one with no newline at all is a single
+`readline` of the whole member.
 
 ---
 
@@ -922,6 +1041,24 @@ destroying history. A NULL `printer_id` is consequently ambiguous by design
 Corollary for aggregates: never compute a fleet total by summing per-printer
 rows — that silently drops both backlog jobs and history whose printer is gone.
 Aggregate over `jobs` directly (`stats.service.summary`).
+
+### Editing can strand a running job too (#57)
+
+The same rule reaches past deletes. `printers.service.update` was a bare
+`setattr` loop over whatever was supplied, and three of those fields decide
+whether PrintMe can still see the machine: change `ip_address` or
+`access_code`, or untick `enabled`, and `manager.sync()` tears the MQTT client
+down — while `JobMonitor._sweep` skips a printer it has no status for. The job
+it was watching then sits in PRINTING with no `ended_at` forever: not failed,
+not finished, just abandoned, and only fixable by finding it and cancelling it
+by hand.
+
+So `CONNECTION_FIELDS` is guarded with the same `ACTIVE_STATES` check and the
+same `PrinterInUseError` → 409 that `delete()` uses. Narrowly, though: it fires
+only when the value actually **changes**, so re-submitting a form with its
+fields untouched still works, and name/model/serial stay freely editable
+mid-print because `sync()` never reads them. Refusing a rename because a print
+is running would be its own bug.
 
 ---
 

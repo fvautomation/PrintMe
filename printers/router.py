@@ -78,7 +78,11 @@ def api_update(printer_id: int, data: PrinterUpdate, db: Session = Depends(get_d
         existing = service.get_by_name(db, data.name)
         if existing and existing.id != printer_id:
             raise HTTPException(409, "A printer with that name already exists")
-    printer = service.update(db, printer, data)
+    try:
+        printer = service.update(db, printer, data)
+    except service.PrinterInUseError as exc:
+        # 409, the same answer deleting a busy printer gets (#57).
+        raise HTTPException(409, str(exc))
     manager.sync()
     camera_manager.sync()
     return printer

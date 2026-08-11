@@ -64,7 +64,13 @@ decision" as a one-liner.
      #22 shipped. `.\scripts\deploy.ps1` (not `promote.py`) is what updates it.
   2. Job 8 has been `printing` since 2026-08-06 14:53 with no `ended_at`. Once the
      app is on current code the monitor should close it out; if it doesn't, that
-     is its own bug.
+     is its own bug. Two things now bear on it, neither of which decides it:
+     **#57** shipped the guard for the mechanism that most likely produced it (a
+     printer edited mid-print), so it should not recur — but that says nothing
+     about the row already there. And the **#55** migration (`d9b4e2a71c53`)
+     closes stranded active rows out as `failed` / `superseded` only where a
+     printer holds *more than one*; job 8 on its own is left exactly as it is.
+     So it is still evidence, and still needs a person to decide what it was.
 
 ---
 
@@ -96,6 +102,27 @@ batch-4 and 2026-08-05 collisions, resolved the same way.
 
 Consciously not built. Not blockers — promote one back to `todos.md` if it starts
 actually hurting.
+
+- **No compression-ratio check on a zip member** (#58). The triage asked for one
+  alongside the absolute cap; it isn't there on purpose. Python's `ZipExtFile`
+  already stops decompressing at the declared `file_size`, so a header that lies
+  low cannot overrun the cap that *is* checked — a ratio rule would only catch
+  members already inside their cap. Meanwhile 3mf metadata is repetitive XML
+  that compresses 50:1 or better, so the rule would start refusing real exports.
+  The absolute cap is the check that holds.
+- **A mesh over `MAX_MODEL_BYTES` (32 MB) is refused rather than streamed**
+  (#58). Unlike the other caps this is a real policy limit, not pure headroom:
+  `3D/3dmodel.model` stores vertices as XML and a detailed part legitimately
+  runs to tens of megabytes. Measuring something larger in-process means
+  streaming the vertices (`ET.iterparse`) instead of holding the document.
+  Worth doing if anyone actually hits the cap; until then the approver is told
+  to check the size in the slicer.
+- **An explicit `quantity` is still taken as given, even with a plate named**
+  (#59). The triage's server-side option was to recompute whenever a plate is
+  named explicitly, which would mean ignoring a stated quantity. The count
+  credited is a judgement the caller is allowed to make — one of the two off
+  this plate comes off scrap — so the fix defaults from the right plate and
+  leaves the field alone. The stale *default* was the bug; the field was not.
 
 - **The support profile is reported only for a plate that has supports** (#51).
   Bambu leaves the whole support block at whatever it was last set to, so a plate

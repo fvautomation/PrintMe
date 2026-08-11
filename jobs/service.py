@@ -16,9 +16,11 @@ from datetime import date, datetime, time, timedelta
 from time import sleep
 from typing import NamedTuple
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
+from core.database import is_lock_error
 from files import service as files_service
 from files.models import Part, PrintFile
 from files.schemas import PartCreate
@@ -28,6 +30,7 @@ from jobs.models import (
     ACTIVE_STATES,
     CANCELLED,
     FAILED,
+    NON_TERMINAL_STATES,
     PRINTING,
     QUEUED,
     SOURCE_EXTERNAL,
@@ -67,6 +70,59 @@ class AmsMappingError(JobError):
     def __init__(self, message: str, missing: list[str]):
         super().__init__(message)
         self.missing = missing
+
+
+# --- moving a job between statuses (#55 / #56) ---
+def _transition(db: Session, job: Job, to: str, expect: tuple[str, ...],
+                **values) -> bool:
+    """Move `job` to `to` only if it is still in one of `expect`. Did we do it?
+
+    A compare-and-set, not a read-then-write, for the same reason
+    `queue_requests.service._claim` is one: `if job.status == X` only holds when
+    nothing else is writing the same row, and two things always are. A print is
+    driven from a request thread (start, cancel) and concluded from the
+    JobMonitor's sweep thread, each on its own Session, and neither has any idea
+    the other exists.
+
+    What that cost before this existed:
+
+      * `cancel_job` and `mark_success`/`mark_failed` both plain-assigned
+        `status` and committed. Cancel a print in the few seconds the sweep sees
+        it finish and the second writer won blind — a finished print recorded
+        CANCELLED (its part credit silently lost), or a cancelled one recorded
+        SUCCESS (production counted that never happened). Nothing on the row
+        said a write had been dropped.
+      * `start_job` read the guard, then wrote STARTING three steps later, so
+        one job double-clicked into two requests started twice.
+
+    The UPDATE is the lock: SQLite takes the write lock when it runs, so the
+    loser waits and then matches no rows. It commits — every caller here is a
+    standalone operation, unlike `_claim`, which deliberately leaves the claim
+    for its caller's transaction to land.
+
+    Returns False rather than raising so each caller can say what losing means
+    in its own terms: refusing a start is a 409, a dropped completion is a log
+    line. `job` is refreshed either way, so the caller reads the value that won.
+    """
+    stmt = (update(Job)
+            .where(Job.id == job.id, Job.status.in_(expect))
+            .values(status=to, **values))
+    try:
+        matched = db.execute(stmt).rowcount
+    except OperationalError as exc:
+        # WAL: this session already holds a read snapshot that the other writer
+        # committed inside, so the write is refused outright rather than waiting
+        # (SQLITE_BUSY_SNAPSHOT). Same outcome as losing the race on the row.
+        if not is_lock_error(exc):
+            raise
+        db.rollback()
+        matched = 0
+    if matched == 1:
+        db.commit()
+    else:
+        db.rollback()
+    db.refresh(job)
+    return matched == 1
 
 
 # --- queries ---
@@ -164,6 +220,26 @@ def plate_estimate(pf: PrintFile | None, plate: int) -> PlateEstimate:
 
 
 # --- create / queue management ---
+def _default_quantity(pf: PrintFile, plate: int) -> int:
+    """Objects to credit one run of `plate` with, when none was stated (#59).
+
+    `quantity_per_print` is *the selected plate's* count, and editable — it is
+    the deliberate answer to "what does this file produce", so it wins whenever
+    the job is running the plate it describes. For any other plate it is simply
+    the wrong number: queueing plate 2 of a project credited plate 1's objects,
+    so a job that made 2 was recorded as making 8 and the part total came out
+    wrong by the difference every single time it ran.
+
+    Falls back to `quantity_per_print` when the named plate declares no count of
+    its own (an unverified file, or one parsed before that detail was stored) —
+    an unknown count is not a zero one, and refusing to queue over it would be
+    worse than the guess the file already carries.
+    """
+    if plate == pf.selected_plate:
+        return pf.quantity_per_print
+    return pf.objects_for_plate(plate) or pf.quantity_per_print
+
+
 def create_jobs(db: Session, data: JobCreate,
                 request_id: int | None = None) -> list[Job]:
     """Queue one or more identical jobs (#16 bulk `copies`).
@@ -199,6 +275,9 @@ def create_jobs(db: Session, data: JobCreate,
     if problem:
         raise JobError(problem)
 
+    quantity = _default_quantity(pf, plate) if data.quantity is None \
+        else data.quantity
+
     pos = _next_position(db, data.printer_id)
     jobs: list[Job] = []
     for i in range(copies):
@@ -208,8 +287,7 @@ def create_jobs(db: Session, data: JobCreate,
             part_id=pf.part_id,
             request_id=request_id,
             plate=plate,
-            quantity=(data.quantity if data.quantity is not None
-                      else pf.quantity_per_print),
+            quantity=quantity,
             use_ams=data.use_ams,
             remote_name=pf.original_filename,
             status=QUEUED,
@@ -559,7 +637,7 @@ def ams_preflight(pf: PrintFile | None, plate: int,
     return [_fil_label(f) for f in res.unmatched]
 
 
-def _requeue(db: Session, job: Job) -> None:
+def _requeue(db: Session, job: Job) -> bool:
     """Put a job that failed to start back in its queue, at the front (#F20).
 
     Not by restoring its old position: `_next_position` counts only QUEUED rows,
@@ -572,13 +650,22 @@ def _requeue(db: Session, job: Job) -> None:
 
     The front, rather than the back, because this job was next: a transfer that
     failed is a retry, not a loss of turn.
+
+    Conditional on the row still being STARTING (#56): the upload it is undoing
+    takes long enough for someone to cancel the print while it runs, and a plain
+    write here would put a cancelled job back on the queue to be started again.
+    False means the release was dropped because the row is already terminal —
+    which is the outcome, not an error.
     """
     others = [j for j in queue_for_printer(db, job.printer_id) if j.id != job.id]
-    job.status = QUEUED
-    job.position = 0
+    if not _transition(db, job, QUEUED, expect=(STARTING,), position=0):
+        logger.warning("job %s: not requeued — it is already %s", job.id,
+                       job.status)
+        return False
     for i, other in enumerate(others, start=1):
         other.position = i
     db.commit()
+    return True
 
 
 def start_job(db: Session, job: Job, force: bool = False,
@@ -590,6 +677,16 @@ def start_job(db: Session, job: Job, force: bool = False,
     deliberately not stored on the job: which spool to run down is a judgement
     made in front of the machine at the moment of starting, and a queued "take
     this from A3" would still be pointing at A3 a week and three reloads later.
+
+    Ordering (#55): everything that only *reads* runs first and is free to be
+    stale, then the row is claimed QUEUED -> STARTING, and only then does
+    anything happen that the outside world can see — the printer is touched, the
+    file is pushed to its SD card, the start command goes out. The claim is the
+    line between the two halves. Before it moved here the guards at the top of
+    this function were separated from the write by the AMS resolution and a
+    two-second recovery sleep, so a double-clicked Start ran both halves twice:
+    two uploads, two `start_print`s, and two non-terminal rows on one printer
+    for the monitor to disagree about.
     """
     if job.status != QUEUED:
         raise JobError(f"Job is '{job.status}', not queued")
@@ -628,16 +725,34 @@ def start_job(db: Session, job: Job, force: bool = False,
                            "is no tray to choose")
         ams_mapping = [255]
 
-    # 1. Clear a lingering FAILED/error state so the printer will accept the job.
+    # 1. Claim the job. Last thing before the first side effect, and the only
+    #    guard that actually holds: the three checks at the top of this function
+    #    (and `active_job_for_printer` in particular) are reads, and two starters
+    #    can both pass a read. Whoever writes STARTING first owns the print;
+    #    everyone else stops here having touched nothing.
+    try:
+        claimed = _transition(db, job, STARTING, expect=(QUEUED,))
+    except IntegrityError:
+        # uq_jobs_one_active_per_printer — a *different* job went active on this
+        # printer between the busy check above and this write. Same answer the
+        # busy check gives, arrived at by the constraint that cannot be stale.
+        db.rollback()
+        logger.warning("job %s: start refused, printer %s already has an active "
+                       "job", job.id, job.printer_id)
+        raise JobError("Printer is busy with another job")
+    if not claimed:
+        # Someone else started this same job. `job` has been refreshed, so the
+        # message names what it actually is now.
+        raise JobError(f"Job is '{job.status}', not queued")
+
+    # 2. Clear a lingering FAILED/error state so the printer will accept the job.
     if status and (status.gcode_state or "").upper() == "FAILED":
         logger.info("job %s: printer in FAILED state, sending clean_print_error",
                     job.id)
         client.clean_print_error()
         sleep(2.0)
 
-    # 2. Transfer the file to the SD card (blocking).
-    job.status = STARTING
-    db.commit()
+    # 3. Transfer the file to the SD card (blocking).
     try:
         ftp_upload(printer.ip_address, printer.access_code,
                    str(stored_path(pf)), job.remote_name)
@@ -645,7 +760,7 @@ def start_job(db: Session, job: Job, force: bool = False,
         _requeue(db, job)     # revert so the user can retry
         raise JobError(f"File transfer failed: {exc}")
 
-    # 3. Send the MQTT start command.
+    # 4. Send the MQTT start command.
     #    Drop the previous print's progress from the cached snapshot first: it is
     #    delta-merged, so `mc_percent` still reads 100 from the print that just
     #    finished, and the JobMonitor treats 100 as completion (#F03). Before,
@@ -663,11 +778,18 @@ def start_job(db: Session, job: Job, force: bool = False,
         _requeue(db, job)
         raise JobError("Printer rejected the start command")
 
-    job.status = PRINTING
-    job.started_at = datetime.now()
-    job.seen_running = False
-    db.commit()
-    db.refresh(job)
+    # 5. The row follows the machine. Still conditional on STARTING: the upload
+    #    above is a blocking transfer of a whole 3mf, which is easily long enough
+    #    for someone watching the machine to cancel — and writing PRINTING over
+    #    that cancel would leave a row nobody can stop, tracking a print the
+    #    operator believes they already stopped.
+    if not _transition(db, job, PRINTING, expect=(STARTING,),
+                       started_at=datetime.now(), seen_running=False):
+        logger.warning("job %s: cancelled while it was starting — sending stop "
+                       "to printer %s", job.id, job.printer_id)
+        client.stop_print()
+        raise JobError("The job was cancelled while it was being sent to the "
+                       "printer; the printer has been told to stop")
     logger.info("job %s: started on printer %s (%s)", job.id, job.printer_id,
                 job.remote_name)
     return job
@@ -681,11 +803,20 @@ def start_next(db: Session, printer_id: int, force: bool = False) -> Job:
 
 
 def cancel_job(db: Session, job: Job) -> Job:
+    """Stop a print and close its row out as CANCELLED.
+
+    The two writers problem (#56) at its sharpest: this runs on a request
+    thread, the JobMonitor concludes the same row from its sweep thread, and the
+    interesting case is the operator hitting Cancel in the same few seconds the
+    print finishes. The write below is therefore conditional — if the sweep got
+    there first the print really did complete, and recording it CANCELLED would
+    throw away the part credit for objects that are sitting on the plate.
+    """
     # Imported here, not at module scope: jobs.monitor imports this module, so
     # the other direction can only be a late one.
     from jobs.monitor import monitor
 
-    if job.status in (SUCCESS, FAILED, CANCELLED):
+    if job.status in TERMINAL_STATES:
         raise JobError("Job already finished")
     if job.status in ACTIVE_STATES:
         client = manager.get_client(job.printer_id)
@@ -703,10 +834,15 @@ def cancel_job(db: Session, job: Job) -> Job:
         monitor.note_concluded(
             job.printer_id,
             (status.subtask_name if status else None) or job.remote_name)
-    job.status = CANCELLED
-    job.ended_at = datetime.now()
-    db.commit()
-    db.refresh(job)
+    # Still before the row write, and still unconditional, even though the write
+    # may now lose: telling the monitor a print concluded that concluded anyway
+    # costs nothing, while doing it afterwards would reopen the #F02 window this
+    # call exists to close.
+    if not _transition(db, job, CANCELLED, expect=NON_TERMINAL_STATES,
+                       ended_at=datetime.now()):
+        logger.info("job %s: cancel arrived after it finished (%s) — the "
+                    "outcome stands", job.id, job.status)
+        raise JobError(f"That print already finished as '{job.status}'")
     return job
 
 
@@ -783,12 +919,19 @@ def estimate_started_at(now: datetime, progress_pct: int | None,
     return now - timedelta(minutes=elapsed_min)
 
 
-def record_external_start(db: Session, printer_id: int, status) -> Job:
+def record_external_start(db: Session, printer_id: int, status) -> Job | None:
     """Open a log entry for a print someone started outside PrintMe.
 
     Created already in PRINTING with seen_running=True (we only adopt a print
     the printer says is actually running), so the JobMonitor's normal
     success/failure detection closes it out exactly like a queue job.
+
+    None means the printer already has an active job and this adoption would
+    have been a duplicate — `_adopt_external` checks for that first, but its
+    check is a read from the sweep's session and `start_job` claims its row from
+    a request thread, so the two can cross. The partial unique index
+    (#55, jobs.models) is what actually decides it; losing is normal and is not
+    worth an exception out of a background sweep.
     """
     pf = match_file_by_name(db, status.subtask_name)
     started = estimate_started_at(datetime.now(), status.progress_pct,
@@ -810,7 +953,13 @@ def record_external_start(db: Session, printer_id: int, status) -> Job:
         started_at=started,
     )
     db.add(job)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        logger.info("printer %s: not adopting '%s' — it already has an active "
+                    "job", printer_id, status.subtask_name)
+        return None
     db.refresh(job)
     logger.info("printer %s: adopted external print '%s' as job %s (file %s)",
                 printer_id, job.remote_name, job.id,
@@ -1113,16 +1262,25 @@ def record_manual_print(db: Session, printer_id: int, printed_on: date,
 
 
 # --- completion (called by JobMonitor) ---
-def mark_success(db: Session, job: Job) -> None:
-    job.status = SUCCESS
-    job.ended_at = datetime.now()
-    db.commit()
+# Both of these are conditional on the row not having finished already (#56).
+# The sweep decides an outcome from telemetry it read up to three seconds ago,
+# and in that window the print can have been cancelled from the Jobs page. An
+# unconditional write there recorded production for a print somebody stopped —
+# and left no trace that it had overwritten anything. Losing is logged, not
+# raised: nothing in the monitor loop can act on it, and it is not an error.
+def mark_success(db: Session, job: Job) -> bool:
+    if not _transition(db, job, SUCCESS, expect=NON_TERMINAL_STATES,
+                       ended_at=datetime.now()):
+        logger.info("job %s: completion ignored, already %s", job.id, job.status)
+        return False
     logger.info("job %s: SUCCESS (+%s to part %s)", job.id, job.quantity, job.part_id)
+    return True
 
 
-def mark_failed(db: Session, job: Job, error_code: str | None) -> None:
-    job.status = FAILED
-    job.error_code = error_code
-    job.ended_at = datetime.now()
-    db.commit()
+def mark_failed(db: Session, job: Job, error_code: str | None) -> bool:
+    if not _transition(db, job, FAILED, expect=NON_TERMINAL_STATES,
+                       error_code=error_code, ended_at=datetime.now()):
+        logger.info("job %s: failure ignored, already %s", job.id, job.status)
+        return False
     logger.info("job %s: FAILED (error %s)", job.id, error_code)
+    return True

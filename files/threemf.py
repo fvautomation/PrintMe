@@ -28,6 +28,8 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from files.zipsafe import MAX_CONFIG_BYTES, MemberTooLarge, read_member
+
 
 @dataclass
 class Filament:
@@ -150,7 +152,8 @@ def _parse_open_3mf(zf: zipfile.ZipFile, info: ThreeMFInfo) -> ThreeMFInfo:
     thumb_by_index: dict[int, str] = {}
     if "Metadata/model_settings.config" in names:
         try:
-            ms = ET.fromstring(zf.read("Metadata/model_settings.config"))
+            ms = ET.fromstring(read_member(zf, "Metadata/model_settings.config",
+                                           MAX_CONFIG_BYTES))
             for plate in ms.findall("plate"):
                 meta = {m.get("key"): m.get("value") for m in plate.findall("metadata")}
                 idx = _int(meta.get("plater_id"))
@@ -159,13 +162,21 @@ def _parse_open_3mf(zf: zipfile.ZipFile, info: ThreeMFInfo) -> ThreeMFInfo:
                         gcode_by_index[idx] = meta["gcode_file"]
                     if meta.get("thumbnail_file"):
                         thumb_by_index[idx] = meta["thumbnail_file"]
-        except ET.ParseError:
+        except (ET.ParseError, MemberTooLarge):
+            # Best-effort either way: this member only supplies the gcode and
+            # thumbnail paths, and the fallbacks below cover it being absent.
             pass
 
     try:
-        root = ET.fromstring(zf.read("Metadata/slice_info.config"))
+        root = ET.fromstring(read_member(zf, "Metadata/slice_info.config",
+                                         MAX_CONFIG_BYTES))
     except ET.ParseError as exc:
         info.error = f"corrupt slice_info.config: {exc}"
+        return info
+    except MemberTooLarge as exc:
+        # A verification failure, not a crash: the row keeps the reason and the
+        # file simply never becomes printable (#58).
+        info.error = str(exc)
         return info
 
     for hi in root.findall("./header/header_item"):
@@ -248,6 +259,16 @@ _NOT_AN_OBJECT = ("wipe_tower",)
 # start of the file, before EXECUTABLE_BLOCK_START, so the whole read stops at
 # CONFIG_BLOCK_END rather than streaming a 200 MB print.
 _CONFIG_END = "; CONFIG_BLOCK_END"
+
+# Bounds on that streamed read (#58). The member itself cannot be capped — a
+# plate's gcode is legitimately hundreds of megabytes — so the *scan* is what is
+# bounded instead. A real export is ~12 header lines and ~550 config lines, and
+# the longest config value in an H2D profile is a few hundred characters; these
+# are far above both. Without them, a file that simply never writes
+# CONFIG_BLOCK_END fills `config` with as many keys as it has lines, and a file
+# with no newline at all is one `readline` of the whole member.
+_MAX_HEAD_LINES = 10_000
+_MAX_HEAD_LINE_BYTES = 64 * 1024
 
 # Curated slicer settings, in the order they're shown. 545 keys is a data dump,
 # not an answer: these are the ones that change what comes off the plate or
@@ -396,8 +417,13 @@ def _union(boxes: list) -> list | None:
 
 
 def _read_bbox(zf: zipfile.ZipFile, index: int) -> dict:
+    # MemberTooLarge (#58) is a ValueError and lands here with the rest: an
+    # unreadable bbox costs the inspector its footprint figures, and the plate
+    # image, settings and print figures still answer the question it was opened
+    # for. Logged inside read_member, so it isn't silent.
     try:
-        loaded = json.loads(zf.read(_BBOX_JSON.format(index)))
+        loaded = json.loads(read_member(zf, _BBOX_JSON.format(index),
+                                        MAX_CONFIG_BYTES))
     except (KeyError, OSError, ValueError):
         return {}
     return loaded if isinstance(loaded, dict) else {}
@@ -409,7 +435,8 @@ def _read_gcode_head(zf: zipfile.ZipFile,
 
     Streamed and stopped at CONFIG_BLOCK_END: the config block is ~550 lines at
     the head of a file whose body can be hundreds of megabytes, and none of the
-    body is wanted here.
+    body is wanted here. Bounded by line count and line length as well, so a
+    file that never writes that marker stops anyway (#58).
     """
     header: dict[str, str] = {}
     config: dict[str, str] = {}
@@ -419,7 +446,10 @@ def _read_gcode_head(zf: zipfile.ZipFile,
         with zf.open(path) as raw:
             stream = io.TextIOWrapper(raw, encoding="utf-8", errors="replace")
             in_config = False
-            for line in stream:
+            for _ in range(_MAX_HEAD_LINES):
+                line = stream.readline(_MAX_HEAD_LINE_BYTES)
+                if not line:
+                    break                       # end of the member
                 line = line.rstrip("\n")
                 if line.startswith(_CONFIG_END):
                     break

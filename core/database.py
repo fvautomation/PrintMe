@@ -11,11 +11,26 @@ from __future__ import annotations
 import logging
 
 from sqlalchemy import create_engine, event
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from core.config import settings
 
 logger = logging.getLogger(__name__)
+
+
+def is_lock_error(exc: OperationalError) -> bool:
+    """True for SQLite's "database is locked" / "busy" family, nothing else.
+
+    A disk or schema failure is not a lost race and must not be reported as
+    one — it has to keep bubbling up as a 500 with a traceback behind it.
+
+    Lives here rather than in a feature package because both compare-and-set
+    call sites need it (queue_requests.service._claim, jobs.service._transition)
+    and jobs cannot import queue_requests — that dependency already runs the
+    other way.
+    """
+    return "locked" in str(exc.orig).lower() or "busy" in str(exc.orig).lower()
 
 engine = create_engine(
     settings.db_url,
