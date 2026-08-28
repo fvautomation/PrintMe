@@ -65,6 +65,9 @@ class AmsMappingError(JobError):
 
     Recoverable: the caller may retry with force=True to start anyway using the
     slicer's default slot order. `missing` lists the unmatched filament labels.
+    Recoverable is not unconditional — forcing still goes through
+    `material_conflicts` (#61), so it can only reach a slot the AMS has nothing
+    to say about, never one it says holds a different material.
     """
 
     def __init__(self, message: str, missing: list[str]):
@@ -588,12 +591,11 @@ def resolve_slots(pf: PrintFile | None, plate: int,
     """Check explicit tray choices against the plate and the printer (#54).
 
     Refused before any side effect, so a bad choice is a 4xx rather than a file
-    already on the SD card. What is *not* refused is a tray whose material
-    differs from the filament the plate was sliced in: the chooser shows every
-    tray's material next to every filament's, so picking a mismatch is a decision
-    (a tray whose RFID reads wrong, or a substitution someone has thought about)
-    and not a slip. It is logged where the mapping is, so the print that comes
-    off wrong has a record saying why.
+    already on the SD card. Everything here is about whether the *tray* can be
+    named at all — it exists, it holds something, the plate uses that filament.
+    Whether it holds the right material is a separate question, asked of the
+    finished mapping by `material_conflicts` (#61), because a chosen tray and an
+    auto-matched one can both be wrong and the answer must not depend on which.
     """
     if not slots:
         return {}
@@ -612,12 +614,44 @@ def resolve_slots(pf: PrintFile | None, plate: int,
             raise JobError(f"The printer has no AMS tray {chosen}")
         if tray.empty:
             raise JobError(f"AMS tray {tray_label(tray)} is empty")
+        out[tool] = chosen
+    return out
+
+
+def material_conflicts(pf: PrintFile | None, plate: int, mapping: list[int],
+                       trays: list[AMSTray] | None) -> list[str]:
+    """Filaments the finished mapping would print out of the wrong material (#61).
+
+    Asked of the resolved `ams_mapping`, not of how it was resolved, because
+    every route to it can be wrong in the same way and only one of them was ever
+    checked. Auto-matching disqualifies a mismatched tray (`_tray_score`), so it
+    never lands here; the two that did are a tray named by hand, and — the one
+    that actually ruined a print — the identity fallback taken when `force` waves
+    past "not loaded in any AMS tray". Identity means tool 0 goes to tray A1
+    whatever is in A1, so forcing an ABS-GF plate on a machine whose A1 held TPU
+    printed it in TPU, and the only trace was a warning in the log.
+
+    A conflict needs *both* sides to say something and to disagree. A tray that
+    declares no material is not a conflict: a spool the AMS was never told about
+    reports nothing, and printing from one is a thing people legitimately do
+    (#61 asks for it explicitly). This refuses the case where the AMS positively
+    says the slot holds something else.
+    """
+    if pf is None or not mapping:
+        return []
+    filaments = _plate_filaments(pf, plate)
+    by_tray = {_global_tray(t): t for t in (trays or [])}
+    out: list[str] = []
+    for tool in sorted(filaments):
+        if tool >= len(mapping):
+            continue
+        tray = by_tray.get(mapping[tool])
+        if tray is None or tray.empty:
+            continue
         want, got = _norm_type(filaments[tool].get("type")), _norm_type(tray.type)
         if want and got and want != got:
-            logger.warning(
-                "AMS slot chosen by hand: filament %s wants %s but tray %s holds "
-                "%s", tool + 1, want, tray_label(tray), got)
-        out[tool] = chosen
+            out.append(f"filament {tool + 1} is {filaments[tool]['type']} but "
+                       f"tray {tray_label(tray)} holds {tray.type}")
     return out
 
 
@@ -716,6 +750,20 @@ def start_job(db: Session, job: Job, force: bool = False,
                 + ". Load the filament (or matching material) and press Sync.",
                 missing)
         ams_mapping = resolution.mapping
+        # 0b. Whatever the mapping ended up being, it must not point a filament
+        #     at a tray the AMS says holds something else (#61). Deliberately a
+        #     plain JobError and deliberately *after* the force check: "not
+        #     loaded anywhere" is a judgement call the operator gets to overrule,
+        #     "that slot holds TPU and this is ABS-GF" is not one, and forcing
+        #     past the first used to walk straight into the second.
+        conflicts = material_conflicts(pf, job.plate, ams_mapping, trays)
+        if conflicts:
+            logger.warning("job %s: start refused, wrong material — %s", job.id,
+                           "; ".join(conflicts))
+            raise JobError(
+                "Wrong material loaded: " + "; ".join(conflicts)
+                + ". Load the filament the plate was sliced in, choose a tray "
+                  "that holds it, or correct what the AMS thinks is in the slot.")
     else:
         # Nothing to choose from: this job prints off the external spool, and
         # `[255]` is the protocol's way of saying so (docs/bambu-lan-protocol.md).

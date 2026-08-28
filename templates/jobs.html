@@ -249,7 +249,9 @@ button.ams-warn:hover{background:rgba(234,179,8,.3)}
 .ams-row{flex-direction:row;align-items:center;gap:10px;color:var(--text)}
 .ams-row .ams-fil{flex:1;min-width:0;overflow-wrap:anywhere}
 .ams-row select{flex:0 1 200px;min-width:0}
-.ams-mismatch{color:#fde047}
+/* Red, not the amber it was: since #61 a material mismatch stops the start
+   rather than warning about it, and amber reads as "you may proceed". */
+.ams-mismatch{color:#fca5a5}
 
 @media (max-width:640px){
   /* A queue row is label + five controls; on a phone it becomes two lines with
@@ -651,6 +653,10 @@ async function act(url,method,body){
   catch(e){
     const d=e.detail;
     if(d && typeof d==='object' && d.code==='ams_unmatched'){
+      // Forcing falls back to the sliced slot order, which is only safe where
+      // the AMS has nothing to say about the slot; if it says that slot holds a
+      // different material the retry is refused outright (#61) and lands in the
+      // alert below, rather than printing the plate in whatever is in there.
       if(confirm(d.message+'\n\nStart anyway using the sliced slot order?')){
         const sep=url.includes('?')?'&':'?';
         try{ await api(url+sep+'force=true',{method,...(body!==undefined?{body:JSON.stringify(body)}:{})}); }catch(e2){ alert(e2.message); }
@@ -1084,10 +1090,11 @@ function renderSlots(){
   slotWarnings();
 }
 
-// A tray whose material differs from what the plate was sliced in is allowed —
-// picking it in a dialog that shows both materials *is* the confirmation, and a
-// tray whose RFID reads wrong is a real reason to override — but it is said out
-// loud before Start, and the server logs it (jobs.service.resolve_slots).
+// A tray whose material differs from what the plate was sliced in is refused
+// (#61) — the server checks the finished mapping, so this only says so early
+// enough to fix it in the dialog rather than after a rejected Start. It used to
+// be a yellow warning you could start through; that is how an ABS-GF plate came
+// off a machine in TPU.
 function slotWarnings(){
   const p=amsPlan, bad=[];
   ppEl('ams-rows').querySelectorAll('.ams-sel').forEach(s=>{
@@ -1097,9 +1104,13 @@ function slotWarnings(){
     if(f&&t&&f.type&&t.type&&!sameType(f.type,t.type))
       bad.push(`${t.label} holds ${t.type}, but that filament was sliced as ${f.type}`);
   });
+  // Disabled rather than hidden: the picker is where you see *why* it can't run,
+  // and greying the option out would leave the row looking arbitrary.
+  ppEl('ams-start').disabled=bad.length>0;
   ppEl('ams-hint').innerHTML=bad.length
-    ? `<span class="ams-mismatch">⚠ ${bad.map(esc).join('. ')}. Starting prints it `
-      +`in what is actually loaded.</span>`
+    ? `<span class="ams-mismatch">⚠ ${bad.map(esc).join('. ')}. That would print `
+      +`it in the wrong material, so it will not start — pick a tray holding the `
+      +`right stuff, or correct the slot on the printer.</span>`
     : esc('Left on Auto, a filament goes to the tray whose material and colour '
       +'match it. Name a tray when two hold the same thing and it matters which '
       +'spool gets used down. This applies to this start only.');

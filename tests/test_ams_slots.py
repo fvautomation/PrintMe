@@ -111,15 +111,16 @@ def test_a_plate_with_no_filament_info_has_nothing_to_map():
         resolve_slots(SimpleNamespace(plates_json=None), 1, {0: 0}, TWO_REDS)
 
 
-def test_a_material_mismatch_is_allowed_and_logged(caplog):
-    """Picking it in a dialog that shows both materials *is* the confirmation —
-    a tray whose RFID reads wrong is a real reason to override — but the print
-    that comes off wrong gets a log line saying why."""
+def test_resolve_slots_does_not_judge_the_material():
+    """It used to allow a mismatch with a log line, on the theory that picking it
+    in a dialog showing both materials was the confirmation. #61 overturned that
+    — but the check moved rather than being added here, because an auto-matched
+    or force-fallback tray can be just as wrong as a chosen one. This function
+    still answers only "can that tray be named at all";
+    tests/test_material_guard.py holds the refusal."""
     pf = _pf([{"fid": "1", "type": "ASA", "color": "#000000"}])
     trays = [_tray(0, 0, "PLA", "000000FF")]
-    with caplog.at_level("WARNING"):
-        assert resolve_slots(pf, 1, {0: 0}, trays) == {0: 0}
-    assert "wants ASA" in caplog.text and "holds PLA" in caplog.text
+    assert resolve_slots(pf, 1, {0: 0}, trays) == {0: 0}
 
 
 def test_nothing_chosen_needs_no_printer_at_all():

@@ -460,13 +460,32 @@ about the file, so:
 - An overridden tool is never reported `unmatched`, which is what makes the chooser
   the *fix* for the ⚠ AMS badge rather than another way to hit it.
 - Choices are validated (`resolve_slots`) **before** the FTP transfer, since the
-  next thing `start_job` does is push a file onto an SD card. A tray whose material
-  differs from the slice is allowed and logged, not refused: the dialog shows both
-  materials, so picking a mismatch is a decision (a tray whose RFID reads wrong,
-  say), and the log line is what explains the print that came off wrong.
+  next thing `start_job` does is push a file onto an SD card. It answers only
+  "can that tray be named at all" — it exists, it holds something, the plate uses
+  that filament. Whether it holds the *right* material is asked separately (below).
 - Nothing is stored on the job. "Take it from A3" is about the machine as it stands;
   a queued job carrying it would still say A3 after three reloads. `start-next`
   therefore offers no slots — it doesn't know which job it is about to run.
+
+#### The wrong material cannot be started (#61)
+
+`material_conflicts` is asked of the *finished* `ams_mapping`, not of how it was
+resolved, because every route to it can be wrong the same way and only one was
+ever checked. Auto-matching disqualifies a mismatched tray, so it never lands
+there; the two that did are a tray named by hand, and — the one that ruined a
+print — the identity fallback taken when `force` waves past "not loaded in any
+AMS tray". Identity means tool 0 goes to A1 whatever A1 holds, so forcing an
+ABS-GF plate on a machine whose A1 held TPU printed it in TPU.
+
+The rule is a *positive disagreement*: both the plate filament and the tray must
+name a material, and the names must differ. It raises a plain `JobError`, never
+`AmsMappingError`, so the UI offers no *Start anyway* — a missing spool is the
+operator's call to overrule, a wrong one is not. A slot the AMS cannot identify
+reports no material and therefore never conflicts, which keeps the case #61
+asked to preserve: a spool nobody told the AMS about still prints. Note the
+consequence recorded in `todos_log.md` — `printers/status.py` derives `empty`
+from `tray_type`, so "empty" and "holds something unidentified" are one state in
+the telemetry, and the chooser can only offer the latter through `force`.
 
 ---
 

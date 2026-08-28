@@ -17,6 +17,21 @@ decision" as a one-liner.
 
 ## Open
 
+- **#61 (leftover) — the AMS cannot distinguish an empty slot from one holding a
+  spool it can't identify.** `printers/status.py` sets `empty = not tray_type`,
+  because `tray_type` is the only material field the LAN protocol documents
+  (`docs/bambu-lan-protocol.md`) — a third-party spool nobody told the AMS about
+  reports the same empty string a bare slot does. The consequence, now that #61
+  refuses a positively-wrong material: if A1 holds TPU and the ABS-GF is really
+  in A2 *unidentified*, forcing lands on A1 (identity fallback) and is refused,
+  and the chooser won't offer A2 because it reads empty. There is no start.
+  That combination was already unreachable before #61 — force went to A1 and
+  printed ABS-GF out of TPU, which is the accident #61 exists to stop — so
+  nothing regressed, but the honest fix is to tell the slot what it holds on the
+  printer's own screen. Promote this if a real spool-presence field turns up in
+  the telemetry (candidates: `tray_info_idx`, a per-tray load flag) and the
+  chooser can tell "empty" from "unidentified". Effort: M, and only if it bites.
+
 - **#29 (leftover) — confirm what was actually dropping the MQTT link.** The
   symptom is fixed (a reconnect no longer reads as OFFLINE) and the link is now
   instrumented, but the *cause* of the original 5-second cycle was never observed,
@@ -24,17 +39,18 @@ decision" as a one-liner.
   container log stopped at "Running database migrations" and never recorded a
   single connect/disconnect. That's fixed too, so the evidence now exists.
   **Next time it flaps, read it off rather than guessing:**
-  1. `docker logs printme | Select-String MQTT` — every drop is a WARNING with the
-     reason code and how long the session lasted. Reason `7` with short uptimes ≈
-     the broker evicting us; a wall of them right after a deploy ≈ a stale session.
+  1. **/logs** (admin, in the nav), filtered to MQTT — every drop is a WARNING with
+     the reason code and how long the session lasted. Reason `7` with short uptimes
+     ≈ the broker evicting us; a wall of them right after a deploy ≈ a stale
+     session. The raw log file on that page has the INFO-level context around it.
   2. The card shows the reconnect count and flags a link as unstable at 3 drops in
      5 min; `GET /api/printers/{id}/status` → `link` has the same numbers.
-  3. Two leading suspects, both cheap to rule out. **A second PrintMe instance**
-     on the same printer — client ids are now unique per process so they no longer
-     evict each other, and if the flapping stopped after this deploy that was it.
-     **Printer-side load** — its broker is documented as stalling under load, and
-     the card thumbnails open an RTSP session every 5 s; `CAMERA_ENABLED=false`
-     for an hour and compare the reconnect count.
+  3. One suspect left: **printer-side load**. Its broker is documented as stalling
+     under load, and the card thumbnails open an RTSP session every 5 s — set
+     `CAMERA_ENABLED=false` for an hour and compare the reconnect count. (The
+     other suspect, a second PrintMe instance evicting us, is gone: client ids are
+     unique per process *and* the local instance is retired, so only the server
+     connects now.)
   Effort: S, and only if it recurs.
 
 - **#12 / #25 (leftover) — Entra (Microsoft) sign-in is wired and hardened but
@@ -46,31 +62,22 @@ decision" as a one-liner.
   side doesn't exist yet. **Blocked on you, not on code.**
   Needed: create an Azure app registration (Jason), add the redirect URI, then set
   `MS_CLIENT_ID` / `MS_CLIENT_SECRET` / `MS_TENANT_ID` / `MS_OAUTH_ENABLED=true`
-  in `.env`. See `.env.example`. Until then local username/password login is the
-  only path in.
-
-- **#32 — host clock instability.** The app is hardened against it; the WSL2 host
-  clock itself still needs repairing, which is outside this repo. Full detail in
-  `todos.md`.
+  in `/etc/docker-composefiles/printme/.env` on the host (see `.env.example`),
+  then restart. Until then local username/password login is the only path in.
 
 - **#37 — Steve (H2S) has no usable storage.** Not a code bug: the printer's FTP
   root is an empty mount point, so every `STOR` 553s and no print can start. The
   app now diagnoses it instead of echoing the raw FTP code. **Blocked on the
   hardware, not on code** — insert/reseat a working microSD card, then confirm
-  with a transfer. Full detail in `todos.md`.
-  While in there, two things worth a look that this turned up:
-  1. The live DB is at alembic `f4c6da2b8e91` and its `jobs` table has no
-     `source` column, so the container has not run current code since well before
-     #22 shipped. `.\scripts\deploy.ps1` (not `promote.py`) is what updates it.
-  2. Job 8 has been `printing` since 2026-08-06 14:53 with no `ended_at`. Once the
-     app is on current code the monitor should close it out; if it doesn't, that
-     is its own bug. Two things now bear on it, neither of which decides it:
-     **#57** shipped the guard for the mechanism that most likely produced it (a
-     printer edited mid-print), so it should not recur — but that says nothing
-     about the row already there. And the **#55** migration (`d9b4e2a71c53`)
-     closes stranded active rows out as `failed` / `superseded` only where a
-     printer holds *more than one*; job 8 on its own is left exactly as it is.
-     So it is still evidence, and still needs a person to decide what it was.
+  with a transfer.
+
+- **Check production for a stranded active job.** A job stuck `printing` with no
+  `ended_at` was seen once, but only on the retired local instance running old
+  code, so it proves nothing about the server. If one exists on production, the
+  JobMonitor failed to close it out and that is a bug worth its own number. Note
+  the #55 migration (`d9b4e2a71c53`) only closes strandings where one printer
+  holds *more than one* active job, so a lone stuck row survives it untouched.
+  Effort: S — it is a look at Jobs.
 
 ---
 
@@ -279,12 +286,19 @@ actually hurting.
   a queued "take it from A3" would still be pointing at A3 after three reloads. The
   consequence is that *Start next* offers no slot choice — it does not know which
   job it is about to run — and neither does a re-queued copy.
-- **A tray whose material differs from the slice is allowed, not refused** (#54).
-  The chooser shows every tray's material next to every filament's, so picking a
-  mismatch is a decision — a tray whose RFID reads wrong, or a substitution someone
-  has thought about — and not a slip. It warns before Start and the server logs it,
-  which is what explains the print that came off wrong. Refusing it would leave no
-  way to print at all from a tray the AMS is mis-reporting.
+- **A tray whose material *disagrees* with the slice is refused; one that says
+  nothing is allowed** (#61, overturning #54). #54 allowed the mismatch on the
+  grounds that picking it in a dialog showing both materials was the
+  confirmation. It wasn't: the same identity fallback is also what `force`
+  produces without anyone picking anything, and an ABS-GF plate went out on a
+  machine whose A1 held TPU. So the check moved onto the finished `ams_mapping`
+  — where a hand-picked tray, an auto-matched one and a forced fallback all
+  land — and refuses as a plain `JobError`, with no *Start anyway*. The escape
+  #54 was protecting is still there and is the one #61 asked for: a conflict
+  needs *both* sides to name a material and disagree, so a slot the AMS cannot
+  identify never conflicts, and a spool nobody told the AMS about still prints.
+  What's gone is only the case where the machine positively says the slot holds
+  something else — the answer to which is to fix the slot, not the software.
 - **No external-spool option in the slot chooser** (#54). `use_ams` is a property
   of the queued job (`ams_mapping:[255]`), and Bambu's LAN protocol documents no
   tray value for "the external spool" — inventing one would be guessing at the
